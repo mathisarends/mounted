@@ -134,3 +134,20 @@ const result = await client.page({ limit: 5, sort: "-title" })
 SSE returns a line iterator in Python and a byte stream in TypeScript.
 Set `MOUNTED_TEST_TYPESCRIPT=1` to run the strict compiler and Node test
 with npx. CI enables this test.
+
+## MCP and Harnessed
+
+Install the `agents` extra for these optional adapters. Declare a method with
+`@tool("get_note", description="Read a note", channels=["mcp", "harnessed"], permissions=["tools:notes:read"], readonly=True)`
+from `mounted.agents` and install `Tools()` alongside the feature. HTTP methods
+are never exposed automatically. Each invocation asks the host to resolve a
+principal and opens its own call scope. The model supplies public arguments only.
+
+For a **single trusted local stdio client**, configure the Notes app and
+`MOUNTED_TOOL_TOKEN` with a delegated JWT granting `tools:notes:read`.
+Run `uv run --extra agents --extra postgres --extra auth python -m examples.notes.mcp`.
+Give each identity a separate server. In a long-lived host, construct
+`mcp_server(runtime, identity)` or `harnessed_plugin(runtime, identity)` per
+session and keep the app runtime open. The callback must resolve a trusted
+principal on every invocation. See the [walkthrough](examples/notes/demo.py).
+No agent SDK is imported by a normal HTTP app.

@@ -4,6 +4,15 @@ A composable Python backend framework under development for Python 3.12+.
 [SPEC.md](SPEC.md) describes the design and acceptance criteria.
 The [application guide](GUIDE.md) covers configuration and runtime integrations.
 
+## Try the whole flow
+
+From a checkout, run `uv run --locked python -m examples.notes.demo`.
+The [walkthrough](examples/notes/demo.py) migrates a temporary SQLite database,
+generates a Python client, creates a note, receives its WebSocket event and
+checks the asynchronous activity count. An MCP client and a Harnessed agent
+read the same note with a separate delegated token. The model is scripted.
+No external database, model credentials or running server are needed.
+
 ## First route
 
 ```python

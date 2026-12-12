@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Column, MetaData, String, Table, Text, Uuid, delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mounted import App, Plugin, http, needs
+from mounted import App, Plugin, Service, http, needs
+from mounted.agents import Tools, tool
 from mounted.auth import JWT, Principal, role
 from mounted.events import Events, Realtime, Subscription
 from mounted.jobs import Jobs, Outbox
@@ -49,7 +50,33 @@ class Missing(Exception):
 missing = http.error(Missing, status=404, code="note_missing")
 
 
+class NoteReader:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def find(self, note_id: UUID, *, owner: str) -> Note | None:
+        statement = select(*PUBLIC).where(notes.c.id == note_id, notes.c.owner == owner)
+        row = (await self.session.execute(statement)).mappings().one_or_none()
+        return None if row is None else Note.model_validate(row)
+
+
+class NoteTools(Plugin, scope="call"):
+    reader = needs(NoteReader)
+    actor = needs(Principal)
+
+    @tool(
+        "get_note",
+        description="Read one of the caller's notes by ID",
+        channels=["mcp", "harnessed"],
+        permissions=["tools:notes:read"],
+        readonly=True,
+    )
+    async def get_note(self, note_id: UUID) -> Note | None:
+        return await self.reader.find(note_id, owner=self.actor.subject)
+
+
 class Notes(Plugin, scope="call"):
+    reader = needs(NoteReader)
     user = needs(Principal)
     session = needs(AsyncSession)
     events = needs(Events)
@@ -99,7 +126,10 @@ class Notes(Plugin, scope="call"):
 
     @http.get("/notes/{note_id}", permissions=["notes:read"], raises=[missing])
     async def get(self, note_id: UUID) -> Note:
-        return await self.one(select(*PUBLIC).where(self.owned(note_id)))
+        note = await self.reader.find(note_id, owner=self.user.subject)
+        if note is None:
+            raise Missing
+        return note
 
     @http.post("/notes", status=201, permissions=["notes:write"])
     async def create(self, data: NewNote) -> http.Reply[Note]:
@@ -143,6 +173,9 @@ def create_app(database: Database, auth: JWT, *, docs=True, plugins=()) -> App:
         plugins=[
             database,
             auth,
+            Service(NoteReader, scope="call"),
+            Tools(),
+            NoteTools(),
             Notes(),
             Jobs(poll_interval=0.25),
             Activity(),
