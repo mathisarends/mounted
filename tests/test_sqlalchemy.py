@@ -1,6 +1,7 @@
 import asyncio
 import os
 from dataclasses import asdict
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -155,12 +156,13 @@ async def test_notes_rest_with_jwt_and_owner_isolation(database):
     import jwt
 
     from examples.notes import create_app as notes_app
-    from examples.notes import metadata as notes_metadata
     from mounted.auth import JWT
+    from mounted.migrations import migrate
 
     plugin, engine = database
-    async with engine.begin() as conn:
-        await conn.run_sync(notes_metadata.create_all)
+    revisions = Path(__file__).parents[1] / "examples/notes/migrations"
+    await migrate(engine, revisions)
+    await migrate(engine, revisions)
 
     key = secrets.token_bytes(32)
     auth = JWT(key=key, issuer="demo", audience="notes", algorithm="HS256")
@@ -188,6 +190,17 @@ async def test_notes_rest_with_jwt_and_owner_isolation(database):
         path = created.headers["location"]
         assert (await client.get("/notes")).json() == [created.json()]
         assert (await client.get("/notes", headers=bob)).json() == []
+        assert (await client.get("/notes/page", headers=bob)).json()["total"] == 0
+        for title in ("second", "Second %", "third"):
+            assert (await client.post("/notes", json={**body, "title": title})).status_code == 201
+        page = (await client.get("/notes/page?limit=1&sort=-title")).json()
+        assert page["total"] == 4 and page["next_offset"] == 1
+        assert page["items"][0]["title"] == "third"
+        assert (await client.get("/notes/page?title=SECOND")).json()["total"] == 2
+        assert (await client.get("/notes/page?title=%25")).json()["total"] == 1
+        assert (await client.get("/notes/page?offset=4")).json()["items"] == []
+        for bad in ("sort=owner", "limit=101", "offset=-1"):
+            assert (await client.get("/notes/page?" + bad)).status_code == 422
         assert (await client.put(path, headers=bob, json=body)).status_code == 404
         assert (await client.delete(path, headers=bob)).status_code == 404
         assert (await client.patch(path, json={"owner": "bob", "text": "b"})).status_code == 422

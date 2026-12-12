@@ -24,6 +24,7 @@ mounted = "mounted.cli:main"
 [project.optional-dependencies]
 test = ["httpx2>=2", "pytest>=8.3", "pytest-asyncio>=1"]
 postgres = [
+    "alembic>=1.14,<2",
     "asyncpg>=0.30,<1",
     "sqlalchemy[asyncio]>=2.0.36,<3",
 ]
@@ -34,6 +35,7 @@ auth = [
 [dependency-groups]
 dev = [
     "aiosqlite>=0.20,<1",
+    "alembic>=1.14,<2",
     "asyncpg>=0.30,<1",
     "httpx2>=2",
     "opentelemetry-sdk>=1.30,<2",

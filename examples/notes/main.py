@@ -2,14 +2,16 @@
 
 import asyncio
 import os
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from mounted.auth import JWT
+from mounted.migrations import migrate
 from mounted.sqlalchemy import Database
 from mounted.telemetry import Telemetry
 
-from . import create_app, metadata
+from . import create_app
 from .settings import NotesSettings
 
 
@@ -20,8 +22,7 @@ def database_url():
 async def initialize():
     engine = create_async_engine(database_url())
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(metadata.create_all)
+        await migrate(engine, Path(__file__).with_name("migrations"))
     finally:
         await engine.dispose()
 
