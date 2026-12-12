@@ -23,11 +23,14 @@ def _target(value: str) -> tuple[str, str]:
 def _arguments(argv):
     parser = argparse.ArgumentParser(prog="mounted")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("dev", "check", "inspect", "export"):
+    for command in ("dev", "check", "inspect", "export", "sdk"):
         sub = commands.add_parser(command)
         sub.add_argument("target", type=_target, metavar="module:app")
         if command == "check":
             sub.add_argument("--json", action="store_true")
+        if command == "sdk":
+            sub.add_argument("--language", choices=["python", "typescript"], required=True)
+            sub.add_argument("--output", type=Path)
         if command == "inspect":
             sub.add_argument("name", nargs="?")
         if command == "dev":
@@ -60,12 +63,18 @@ def main(argv=None) -> int:
                 result = inspect_app(app, args.name)
             elif args.command == "export":
                 result = json.dumps(app.openapi(), sort_keys=True, indent=2, allow_nan=False)
+            elif args.command == "sdk":
+                from .sdk import generate
+
+                result = generate(app.openapi(), args.language)
             else:
                 result = "OK"
         if args.command == "dev":
             import uvicorn
 
             uvicorn.run(app, host=args.host, port=args.port, lifespan="on")
+        elif args.command == "sdk" and args.output:
+            args.output.write_text(result, encoding="utf-8", newline="\n")
         else:
             print(result)
         return 0

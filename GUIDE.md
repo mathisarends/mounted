@@ -99,3 +99,38 @@ PostgreSQL claims use skip-locked rows and a 60-second lease, with a
 for idempotent effects. Retries back off exponentially up to an hour.
 Exhausted jobs remain in `mounted_outbox` with `failed=true` for inspection.
 Review the cause before manually rescheduling a failure.
+
+## Generate clients
+
+```sh
+uv run mounted sdk examples.notes.main:app --language python --output notes.py
+uv run mounted sdk examples.notes.main:app --language typescript --output notes.ts
+```
+
+The command imports and builds the app without starting it. Both outputs use
+the same OpenAPI operations. Punctuation in operation IDs becomes underscores.
+The Python client accepts a configured `httpx2.Client` or the sync test client.
+The TypeScript client uses Fetch. Both raise `Problem` with `status` and
+`code` for HTTP failures. Objects and arguments are statically typed, with
+runtime validation on the server. These generators target Mounted's own
+schemas. They do not consume third-party OpenAPI documents.
+
+```python
+import httpx2
+from notes import Client
+
+with httpx2.Client(base_url="http://127.0.0.1:8000") as http:
+    client = Client(http, token=token)
+    created = client.create(body={"title": "Sample", "text": "hello"})
+    print(client.get(note_id=created["id"]))
+```
+
+```typescript
+import { Client } from "./notes"
+const client = new Client("http://127.0.0.1:8000", token)
+const result = await client.page({ limit: 5, sort: "-title" })
+```
+
+SSE returns a line iterator in Python and a byte stream in TypeScript.
+Set `MOUNTED_TEST_TYPESCRIPT=1` to run the strict compiler and Node test
+with npx. CI enables this test.
