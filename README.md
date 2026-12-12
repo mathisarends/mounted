@@ -23,3 +23,36 @@ default to application lifetime. A call-scoped consumer opts in with
 Declare configuration as copyable data. Each build snapshots declarations.
 Acquire live resources during activation. Keep mutable state on the activation
 or on a service, never in class attributes.
+
+## Writing an integration
+
+1. Use a frozen dataclass as your recipe. Give it a `name` and optionally a
+   `needs` tuple of extra service keys. Return `registration(recipe)` from the
+   decorator. Each recipe type has a separate name registry.
+2. Install a `Plugin` with `accepts = Recipe`. In `setup(scope)`, iterate
+   `scope.runtime.plan.handlers_for(Recipe)`. The handler exposes the public
+   signature, recipe and owner. Register each subscription and immediately call
+   `scope.effect(unsubscribe)` with a sync or async cleanup function.
+3. For each delivery open `async with scope.runtime.call(handler) as call`.
+   Authenticate and validate the payload, then
+   `await call.invoke(arguments, context={Actor: verified_actor})`.
+   Declare trusted keys via `Context(Actor)` in `services`. The context must
+   match the handler's required keys exactly. Serialize the result inside the
+   block and deliver it after exit. See [the complete example](tests/test_extension.py).
+
+Run a standalone plan with `async with Runtime(plan)`. A service or plugin can
+register cleanup in `setup(scope)`. Call-scoped resources can enlist one unit
+with `scope.participate(unit)`. Its async `commit()` runs after successful
+rendering. Errors and cancellation trigger `rollback()`. Hooks for `Started`,
+`CallFinished` and `Stopping` receive immutable events. Observer exceptions
+are logged separately.
+
+## Ownership compatibility
+
+The default kernel uses only the standard library. The test matrix also runs
+the same activation, cleanup, concurrency and rollback scenarios using the
+unmodified Harnessed `kernel.Scope` behind the small `Owner` protocol. Set
+`HARNESSED_SOURCE` to a Harnessed checkout before running pytest to reproduce
+this locally. CI pins the source revision. The test imports the kernel directory
+as a top-level package, bypassing initialization of the agent SDK. There is no
+runtime dependency on that checkout or a separately published kernel.

@@ -21,4 +21,13 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - uses: actions/checkout@v4
+        with:
+          repository: mathisarends/harnessed
+          ref: 087112f62353e7c7bbad346ae1c00ced53329753
+          path: .upstream
+          sparse-checkout: harnessed/kernel
+          persist-credentials: false
       - run: uv run pytest
+        env:
+          HARNESSED_SOURCE: .upstream
