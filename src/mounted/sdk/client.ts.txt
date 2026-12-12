@@ -15,7 +15,9 @@ export class Client {
     for (const [source, key, value] of args) {
       if (value === undefined || value === null) continue
       if (source === "path") path = path.replace("{" + key + "}", encodeURIComponent(String(value)))
-      if (source === "query") query.set(key, String(value))
+      if (source === "query") {
+        for (const item of Array.isArray(value) ? value : [value]) query.append(key, String(item))
+      }
       if (source === "header") headers.set(key, String(value))
       if (source === "cookie") cookies.push(key + "=" + encodeURIComponent(String(value)))
     }

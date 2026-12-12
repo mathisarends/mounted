@@ -7,8 +7,8 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 from ..app import App
-from ..declarations import Context, Plugin, Service
-from ..graph import BuildError
+from ..declarations import Context, Plugin, Service, _Field
+from ..graph import BuildError, members
 
 if TYPE_CHECKING:
     import httpx2
@@ -111,3 +111,13 @@ class TestSession:
 
     async def __aexit__(self, *exc):
         return await self._context.__aexit__(*exc)
+
+
+def bind[T: Plugin](declaration: T, **fields: object) -> T:
+    """Make an isolated handler for direct unit tests, without setup or lifecycle work."""
+    required = {name for name, value in members(declaration).items() if isinstance(value, _Field)}
+    if fields.keys() != required:
+        raise TypeError("Supply exactly the plugin's needs() fields")
+    instance = copy(declaration)
+    instance._bindings = fields
+    return instance

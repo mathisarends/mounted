@@ -36,6 +36,23 @@ def _arguments(argv):
         if command == "dev":
             sub.add_argument("--host", default="127.0.0.1")
             sub.add_argument("--port", type=int, default=8000)
+    rpc = commands.add_parser("rpc")
+    rpc.add_argument("target", type=_target, metavar="module:app")
+    rpc.add_argument("--path")
+    rpc.add_argument("--schema", type=Path)
+    rpc.add_argument("--typescript", type=Path)
+    rpc.add_argument("--client-name", default="RpcClient")
+    rpc.add_argument("--check", action="store_true")
+    database = commands.add_parser("db")
+    database.add_argument("target", type=_target, metavar="module:app")
+    actions = database.add_subparsers(dest="action", required=True)
+    actions.add_parser("upgrade").add_argument("revision", nargs="?", default="head")
+    actions.add_parser("downgrade").add_argument("revision")
+    for action in ("current", "history", "check"):
+        actions.add_parser(action)
+    revision = actions.add_parser("revision")
+    revision.add_argument("-m", "--message", required=True)
+    revision.add_argument("--autogenerate", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -63,13 +80,40 @@ def main(argv=None) -> int:
                 result = inspect_app(app, args.name)
             elif args.command == "export":
                 result = json.dumps(app.openapi(), sort_keys=True, indent=2, allow_nan=False)
+            elif args.command == "rpc":
+                from .rpc.contract import generate
+
+                spec = app.openrpc(path=args.path)
+                result = json.dumps(spec, sort_keys=True, indent=2, allow_nan=False) + "\n"
+                outputs = {}
+                if args.schema:
+                    outputs[args.schema] = result
+                if args.typescript:
+                    outputs[args.typescript] = generate(spec, args.client_name)
             elif args.command == "sdk":
                 from .sdk import generate
 
                 result = generate(app.openapi(), args.language)
             else:
                 result = "OK"
-        if args.command == "dev":
+        if args.command == "rpc":
+            if not outputs:
+                print(result, end="")
+            for path, content in outputs.items():
+                if args.check:
+                    if not path.is_file() or path.read_text(encoding="utf-8") != content:
+                        print(f"Generated file is stale: {path}", file=sys.stderr)
+                        return 1
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(content, encoding="utf-8", newline="\n")
+        elif args.command == "db":
+            import asyncio
+
+            from .migrations import run_command
+
+            asyncio.run(run_command(plan, args))
+        elif args.command == "dev":
             import uvicorn
 
             uvicorn.run(app, host=args.host, port=args.port, lifespan="on")

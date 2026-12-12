@@ -1,7 +1,7 @@
 """Public HTTP recipes. The integration itself lives in adapter.py."""
 
 from collections.abc import AsyncIterable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partialmethod
 
 from ..auth import Access, Policy
@@ -13,22 +13,32 @@ class Error:
     exception: type[Exception] | None
     status: int
     code: str
+    label: str | None = None
+    type_base: str = "urn:mounted:problem:"
 
     @property
     def title(self):
-        return self.code.replace("_", " ").capitalize()
+        return self.label or self.code.replace("_", " ").capitalize()
 
     def problem(self):
         return {
-            "type": f"urn:mounted:problem:{self.code}",
+            "type": f"{self.type_base}{self.code}",
             "title": self.title,
             "status": self.status,
             "code": self.code,
         }
 
 
-def error(exception: type[Exception], *, status: int, code: str) -> Error:
-    return Error(exception, status, code)
+def error(
+    exception: type[Exception],
+    *,
+    status: int,
+    code: str,
+    title: str | None = None,
+    type_base: str = "urn:mounted:problem:",
+) -> Error:
+    """The type URI is the supplied prefix followed by the stable code."""
+    return Error(exception, status, code, title, type_base)
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,18 @@ class Bearer(Context):
     verify: Callable
     error: Error
     bearer_format: str | None = None
+
+
+@dataclass(frozen=True)
+class CookieAuth(Context):
+    name: str
+    verify: Callable
+    error: Error
+
+
+def cookie_auth(key: type, name: str, verify: Callable, *, error: Error) -> CookieAuth:
+    """Verify one named cookie before binding any public arguments."""
+    return CookieAuth(key, name, verify, error)
 
 
 def bearer(
@@ -56,6 +78,11 @@ class Route:
     description: str | None = None
     tags: tuple[str, ...] = ()
     access: Access = Access()
+    media_type: str | None = None
+    response_headers: tuple[str, ...] = ()
+    include_in_schema: bool = True
+    strict_query: bool = True
+    max_upload_bytes: int = 8 * 1024 * 1024
 
     @property
     def needs(self):
@@ -73,6 +100,11 @@ class Cookie:
 
 
 @dataclass(frozen=True)
+class Query:
+    """Bind repeated query keys to a collection of scalars."""
+
+
+@dataclass(frozen=True)
 class Upload:
     filename: str
     content_type: str | None
@@ -83,6 +115,7 @@ class Upload:
 class Reply[T]:
     body: T
     headers: Mapping[str, str] = field(default_factory=dict)
+    cookies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +155,11 @@ class Routes:
         tags: Iterable[str] = (),
         permissions: Iterable[str] = (),
         policies: Iterable[Policy] = (),
+        media_type: str | None = None,
+        response_headers: Iterable[str] = (),
+        include_in_schema: bool = True,
+        strict_query: bool = True,
+        max_upload_bytes: int = 8 * 1024 * 1024,
     ):
         return self._declare(
             Route(
@@ -134,6 +172,11 @@ class Routes:
                 description,
                 tuple(tags),
                 Access.from_options(permissions, policies),
+                media_type,
+                tuple(response_headers),
+                include_in_schema,
+                strict_query,
+                max_upload_bytes,
             )
         )
 
@@ -155,3 +198,35 @@ patch = _routes.patch
 delete = _routes.delete
 head = _routes.head
 options = _routes.options
+
+
+class Group(Routes):
+    def __init__(self, prefix: str, *, tags: Iterable[str] = (), raises: Iterable[Error] = ()):
+        if not prefix.startswith("/") or prefix.endswith("/"):
+            raise ValueError("Use an absolute prefix without a trailing slash")
+        self.prefix = prefix
+        self.tags = tuple(tags)
+        self.raises = tuple(raises)
+
+    def group(
+        self, suffix: str = "", *, tags: Iterable[str] = (), raises: Iterable[Error] = ()
+    ) -> "Group":
+        if suffix and not suffix.startswith("/"):
+            raise ValueError("Use an empty suffix or start with /")
+        return Group(self.prefix + suffix, tags=(*self.tags, *tags), raises=(*self.raises, *raises))
+
+    def _declare(self, recipe):
+        if recipe.path and not recipe.path.startswith("/"):
+            raise ValueError("Use an empty suffix or start with /")
+        return registration(
+            replace(
+                recipe,
+                path=self.prefix + recipe.path,
+                tags=tuple(dict.fromkeys((*self.tags, *recipe.tags))),
+                raises=tuple(dict.fromkeys((*self.raises, *recipe.raises))),
+            )
+        )
+
+
+def group(prefix: str, *, tags: Iterable[str] = (), raises: Iterable[Error] = ()) -> Group:
+    return Group(prefix, tags=tags, raises=raises)

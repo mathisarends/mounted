@@ -78,11 +78,37 @@ Alternatively pass `middleware=[http.middleware(MyMiddleware, ...)]` to
 and load their UI assets from a CDN. Set `docs=False` to disable both UIs.
 
 Use one `http.Upload` parameter for a multipart file named after the parameter
-(up to 8 MiB, buffered). Configure ingress limits for the whole request.
+(8 MiB by default, buffered). Set `max_upload_bytes` on a route to change the limit. Configure ingress limits for the whole request.
 Return `bytes` for binary content or `http.Stream(chunks)` for an async
 iterable of bytes. Streaming begins **after** the call closes. The iterator
 must own any resources it needs. A stream failure cannot roll back a commit
 or change the status after the headers have been sent.
+
+### Browser sessions and files
+
+Use `http.cookie_auth(Actor, "session", verify, error=login_required)` in place
+of a bearer declaration for a browser session. The verifier takes the cookie
+value and returns an actor or raises the declared exception. Verification
+precedes input binding. The same cookie name is published in OpenAPI. Keep
+the application's CSRF and WebSocket origin checks in place.
+
+Return `http.Reply(None, {"Location": url}, cookies=(cookie_a, cookie_b))`
+from a route declared with `status=307` and return type `http.Reply[None]`.
+Each cookie string becomes a separate Set-Cookie field. A redirect needs a
+Location. OAuth callbacks can opt out of the public schema with
+`include_in_schema=False` and allow extra provider parameters with
+`strict_query=False`. Register `Context(Request)` and inject `Inject[Request]`
+for direct access to a Starlette request.
+
+```python
+@app.get("/deck", media_type="application/pdf", response_headers=["Content-Disposition"])
+async def deck(pages: Annotated[list[int], http.Query()]) -> http.Reply[bytes]:
+    return http.Reply(await render_pages(pages), {"Content-Disposition": "attachment"})
+```
+
+Here `pages=1&pages=2` binds two integers. The generated SDKs encode repeated
+parameters and return binary content as bytes or ArrayBuffer. They omit
+redirect-only routes, which clients open through browser navigation.
 
 ## Run the tasks example
 
@@ -113,6 +139,88 @@ with atomic updates.
 The offline commands import your module and build the app without starting
 resources. Omit the handler name to inspect all registrations. Commands exit
 with 0 on success, 1 for an application error and 2 for invalid usage.
+
+## Grouped HTTP routes
+
+Use `items = http.group("/v1/items", tags=["items"], raises=[missing])` and
+`@items.get("/{item_id}")`. An empty suffix addresses the exact prefix.
+Use `items.group("/{item_id}", raises=[missing])` to extend the prefix and
+inherit the parent's tags and errors. Route-specific errors and tags extend
+the group. A custom `http.error(..., title="Item missing", type_base="https://example.org/problems/")`
+uses the supplied title and prefixes its code to produce the problem type URI.
+Declare shared dependencies
+with `needs()` only for methods that use them. Each field is bound on activation.
+For direct unit tests, `mounted.testing.bind(View(), service=fake)` supplies all
+declared fields on an isolated copy. Use `app.test()` for lifecycle tests.
+
+## Streaming JSON-RPC
+
+A `Channel` multiplexes typed requests and streams over a single authenticated
+WebSocket. It accepts a sync or async handshake function taking the socket and
+the application connection. Verify browser origins **before** reading cookies.
+Return a trusted identity or raise an exception listed in `denied`. An optional
+`expires_at` callback returns the credential expiration as an aware datetime.
+
+```python
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+
+from mounted import App, Context, Inject, Plugin
+from mounted.rpc import Channel, rpc
+
+
+@dataclass
+class Query:
+    text: str
+
+
+chat = rpc.namespace("chat")
+
+
+class Chat(Plugin, scope="call"):
+    @chat.stream("echo")
+    async def echo(self, params: Query, actor: Inject[str]) -> AsyncIterator[str]:
+        yield f"{actor}: {params.text}"
+
+    @chat.method("length")
+    async def length(self, params: Query, actor: Inject[str]) -> int:
+        return len(params.text)
+
+
+def create_app(authenticate):
+    return App(
+        plugins=[
+            Context(str),
+            Chat(),
+            Channel("/chat", identity=str, authenticate=authenticate),
+        ]
+    )
+```
+
+Declare exactly one object named `params` per operation. The actor is injected
+from the verified connection. Use a typed identity in production. A namespace
+and individual operations can declare `raises` using the same `http.error`
+objects as REST. Operations can require permissions and policies.
+
+Send a JSON-RPC 2.0 request for `chat.echo.open` with `{"text":"hello"}` as
+params. The result contains `streamId`. Notifications named `chat.echo` carry
+that id with a `payload`, followed by `complete` and an optional `error`.
+Call `chat.echo.cancel` with the returned id to cancel. Independent calls
+run concurrently (32 outstanding by default). A terminal success follows
+commit. Disconnects cancel pending work. No automatic replay is performed.
+One Channel owns the namespaces in an app. The older sequential RPC endpoint
+can coexist on a different path.
+
+```sh
+mounted rpc app.main:app --path /chat --schema openrpc.json --typescript client.ts
+mounted rpc app.main:app --path /chat --schema openrpc.json --typescript client.ts --check
+```
+
+`app.openrpc(path="/chat")` exports the same document. OpenRPC lists wire
+methods and describes notification payloads in `x-rpc-streams`. The client
+uses WebSocket and async iterators with explicit cancellation and async disposal.
+For in-process ASGI tests use `mounted.testing.rpc.RpcTestClient` inside the app
+lifespan.
 
 ## Optional WebSocket RPC
 
@@ -198,6 +306,33 @@ Use an access token from your issuer in Swagger UI at `/docs`. The app uses
 `notes:read`, `notes:write` and `notes:delete`. Deletion also requires the
 `editor` role. Every database lookup is restricted to the token subject.
 Token issuance and automatic key rotation remain with your identity provider.
+
+## SQL transaction boundaries and migrations
+
+When a handler waits on a remote service, use
+`Database(url, per_operation=is_stream, migrations=directory)`, with
+`is_stream` from `mounted.rpc`. Bind repositories via
+`mounted.sqlalchemy.repository(Port, Implementation)`. An implementation
+takes one typed AsyncSession and any other declared dependencies. Finite
+calls share an atomic unit of work. For selected long calls, each public
+async repository method gets a fresh implementation and transaction. Return
+detached domain objects and keep each atomic change within one method.
+Earlier commits survive cancellation, validation failure and disconnect.
+Guard concurrent aggregate updates with a revision or equivalent check.
+The graph rejects raw AsyncSession dependencies in those calls. For explicit
+boundaries, inject `Transactions` and use `async with transactions() as session`.
+
+A configured Alembic directory enables a startup check against the applied
+heads. The CLI uses the engine configuration without starting the app. In
+`env.py`, use `context.config.attributes["connection"]` and your model metadata.
+
+```sh
+mounted db app.main:app current
+mounted db app.main:app history
+mounted db app.main:app upgrade head
+mounted db app.main:app check
+mounted db app.main:app revision --autogenerate -m add_items
+```
 
 ## PostgreSQL and SQLAlchemy
 

@@ -15,13 +15,13 @@ from ..boundary import bearer_token
 from ..declarations import Plugin
 from ..ownership import resolve
 from ..runtime import Runtime
-from . import Error, EventStream, Route, Stream, Upload
-from .contract import FORBIDDEN, INTERNAL, INVALID, Contract, compile_routes
+from . import CookieAuth, Error, EventStream, Reply, Route, Stream, Upload
+from .contract import EMPTY, FORBIDDEN, INTERNAL, INVALID, REDIRECTS, Contract, compile_routes
 from .openapi import document
 
 
-def problem(error: Error, headers=None):
-    if error.status == 401:
+def problem(error: Error, headers=None, *, bearer=True):
+    if error.status == 401 and bearer:
         headers = {"WWW-Authenticate": "Bearer"}
     return JSONResponse(
         error.problem(),
@@ -40,8 +40,12 @@ async def identity(request: Request, contract: Contract) -> dict:
     auth = contract.auth
     if not auth:
         return {}
-    token = bearer_token(request.headers)
-    if token is None:
+    token = (
+        request.cookies.get(auth.name)
+        if isinstance(auth, CookieAuth)
+        else bearer_token(request.headers)
+    )
+    if not token:
         raise Rejected(auth.error)
     try:
         actor = await resolve(auth.verify(token))
@@ -52,14 +56,14 @@ async def identity(request: Request, contract: Contract) -> dict:
     return {auth.key: actor}
 
 
-async def _upload(request: Request, name: str):
+async def _upload(request: Request, name: str, limit: int):
     try:
         async with request.form(max_files=1, max_fields=0) as form:
             value = form.get(name)
             if not isinstance(value, UploadFile) or len(form) != 1:
                 raise Rejected(INVALID)
-            data = await value.read(8 * 1024 * 1024 + 1)
-            if len(data) > 8 * 1024 * 1024:
+            data = await value.read(limit + 1)
+            if len(data) > limit:
                 raise Rejected(INVALID)
             return Upload(value.filename or "", value.content_type, data)
     except HTTPException as exc:
@@ -70,7 +74,9 @@ async def arguments(request: Request, contract: Contract) -> dict:
     upload = any(item.source == "file" for item in contract.inputs)
     body = b"" if upload else await request.body()
     query = request.query_params
-    if set(query) - {item.parameter.name for item in contract.inputs if item.source == "query"}:
+    if contract.handler.recipe.strict_query and set(query) - {
+        item.parameter.name for item in contract.inputs if item.source == "query"
+    }:
         raise Rejected(INVALID)
     if body and not any(item.source == "body" for item in contract.inputs):
         raise Rejected(INVALID)
@@ -82,7 +88,9 @@ async def arguments(request: Request, contract: Contract) -> dict:
                 result[name] = item.codec.validate_python(request.path_params[name])
             elif item.source == "file":
                 if item.required or request.headers.get("content-type") or await request.body():
-                    result[name] = await _upload(request, item.name)
+                    result[name] = await _upload(
+                        request, item.name, contract.handler.recipe.max_upload_bytes
+                    )
             elif item.source in ("header", "cookie"):
                 values = request.headers if item.source == "header" else request.cookies
                 if item.name in values:
@@ -94,6 +102,8 @@ async def arguments(request: Request, contract: Contract) -> dict:
             elif item.source == "body":
                 if body or item.required:
                     result[name] = item.codec.validate_json(body, extra="forbid")
+            elif name in query and item.repeated:
+                result[name] = item.codec.validate_python(query.getlist(name))
             elif name in query and len(query.getlist(name)) == 1:
                 result[name] = item.codec.validate_python(query[name])
             elif item.required or name in query:
@@ -136,12 +146,16 @@ def _response(contract: Contract, result, runtime, request, context) -> Response
             headers=headers,
             media_type=contract.media_type,
         )
-    if status in (204, 205):
-        return Response(status_code=status, headers=headers)
-    media = "application/octet-stream" if contract.binary else "application/json"
-    response = Response(content, status_code=status, headers=headers, media_type=media)
-    if contract.empty:
-        response.body = b""
+    if status in EMPTY:
+        response = Response(status_code=status, headers=headers)
+        if status in REDIRECTS and not response.headers.get("location"):
+            raise ValueError("A redirect requires a Location header")
+    else:
+        response = Response(
+            content, status_code=status, headers=headers, media_type=contract.media_type
+        )
+        if contract.empty:
+            response.body = b""
     return response
 
 
@@ -157,18 +171,26 @@ def endpoint(runtime: Runtime, contract: Contract):
                 ):
                     raise Rejected(FORBIDDEN)
                 try:
-                    value = await call.invoke(values, context=context)
+                    bindings = {**context, Request: request} if contract.request else context
+                    value = await call.invoke(values, context=bindings)
                 except Exception as exc:
                     for mapping in contract.handler.recipe.raises:
                         if isinstance(exc, mapping.exception):
                             raise Rejected(mapping) from exc
                     raise
                 response = _response(contract, value, runtime, request, context)
+                if isinstance(value, Reply):
+                    for cookie in value.cookies:
+                        if "\r" in cookie or "\n" in cookie:
+                            raise ValueError("Invalid cookie")
+                        response.headers.append("set-cookie", cookie)
                 if request.method == "HEAD":
-                    response = Response(headers=response.headers, status_code=response.status_code)
+                    head = Response(status_code=response.status_code)
+                    head.raw_headers = response.raw_headers
+                    response = head
             return response
         except Rejected as exc:
-            return problem(exc.error)
+            return problem(exc.error, bearer=not isinstance(contract.auth, CookieAuth))
         except Exception:
             return problem(INTERNAL)
 

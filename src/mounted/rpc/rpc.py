@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from .. import registration
 from ..auth import Access, Policy
+from .channel import Namespace as namespace
 
 
 @dataclass(frozen=True)
@@ -36,3 +37,6 @@ def method(
     policies: Iterable[Policy] = (),
 ):
     return registration(Method(name, tuple(raises), Access.from_options(permissions, policies)))
+
+
+__all__ = ["namespace", "error", "method", "Error", "Method"]

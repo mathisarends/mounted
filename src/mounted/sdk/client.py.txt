@@ -35,7 +35,7 @@ class Client:
                 path = path.replace("{" + key + "}", quote(str(value), safe=""))
             else:
                 target = {"header": headers, "query": query, "cookie": cookies}[source]
-                target[key] = str(value)
+                target[key] = value if source == "query" and isinstance(value, list) else str(value)
         if cookies:
             headers["Cookie"] = "; ".join(k + "=" + quote(v, safe="") for k, v in cookies.items())
         options = {"params": query, "headers": headers}

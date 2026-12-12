@@ -6,7 +6,8 @@ from http import HTTPStatus
 
 from pydantic import TypeAdapter
 
-from .contract import Contract
+from . import CookieAuth
+from .contract import REDIRECTS, Contract
 
 
 def _close_objects(schema, definitions, seen):
@@ -60,6 +61,7 @@ def _problems(errors):
 
 
 def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> dict:
+    contracts = tuple(c for c in contracts if c.handler.recipe.include_in_schema)
     adapters = []
     for c in contracts:
         for item in c.inputs:
@@ -79,6 +81,13 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
         except ValueError:
             success = {"description": "Success"}
         binary = {"type": "string", "format": "binary"}
+        headers = (
+            ("Location", *route.response_headers)
+            if route.status in REDIRECTS
+            else route.response_headers
+        )
+        if headers:
+            success["headers"] = {name: {"schema": {"type": "string"}} for name in headers}
         if not c.empty:
             media = c.media_type
             schema = binary if c.binary else schemas[c.output, "serialization"]
@@ -87,11 +96,20 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
         operation = {"operationId": c.handler.name, "responses": responses}
         if route.tags:
             operation["tags"] = list(route.tags)
-        if route.summary:
-            operation["summary"] = route.summary
+        operation["summary"] = (
+            route.summary or c.handler.name.replace("_", " ").replace(".", " ").title()
+        )
         if description := route.description or inspect.getdoc(c.handler.function):
             operation["description"] = description
-        if c.auth:
+        if isinstance(c.auth, CookieAuth):
+            name = f"Cookie_{c.auth.name}"
+            components.setdefault("securitySchemes", {})[name] = {
+                "type": "apiKey",
+                "in": "cookie",
+                "name": c.auth.name,
+            }
+            operation["security"] = [{name: []}]
+        elif c.auth:
             scheme = {"type": "http", "scheme": "bearer"}
             if c.auth.bearer_format:
                 scheme["bearerFormat"] = c.auth.bearer_format
