@@ -7,10 +7,18 @@ name = "mounted"
 version = "0.1.0.dev0"
 description = "Composable Python backends"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.120,<1",
+    "pydantic>=2.12,<3",
+]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-asyncio>=1", "ruff>=0.11"]
+dev = [
+    "httpx2>=2",
+    "pytest>=8.3",
+    "pytest-asyncio>=1",
+    "ruff>=0.11",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
