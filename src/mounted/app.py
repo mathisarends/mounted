@@ -1,12 +1,16 @@
 """The ASGI composition root. The kernel knows nothing about protocols."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING
 
 from .declarations import Context, Plugin, Service
 from .graph import BuildError, Plan, build
 from .http import Middleware, Route, Routes, middleware
 from .http.adapter import HTTP
 from .runtime import Runtime
+
+if TYPE_CHECKING:
+    from .testing import TestSession
 
 
 class App(Routes):
@@ -88,6 +92,18 @@ class App(Routes):
 
     def openapi(self) -> dict:
         return self.transport("http").openapi()
+
+    def test(
+        self,
+        *,
+        overrides: Mapping[type, object] | None = None,
+        headers: Mapping[str, str] | None = None,
+        base_url: str = "http://testserver",
+    ) -> "TestSession":
+        """Create an independent client context with its own app lifespan."""
+        from .testing import TestSession
+
+        return TestSession(self, overrides or {}, headers or {}, base_url)
 
     async def __call__(self, scope, receive, send):
         protocol = scope["type"]

@@ -19,6 +19,9 @@ dependencies = [
 [project.scripts]
 mounted = "mounted.cli:main"
 
+[project.optional-dependencies]
+test = ["httpx2>=2", "pytest>=8.3", "pytest-asyncio>=1"]
+
 [dependency-groups]
 dev = [
     "httpx2>=2",
