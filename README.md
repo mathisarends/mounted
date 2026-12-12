@@ -128,6 +128,52 @@ Each invocation opens its own call scope and transaction. A disconnect
 cancels work in progress. Clients with no support for handshake headers
 would need a different authentication flow.
 
+## PostgreSQL and SQLAlchemy
+
+Install the `postgres` extra to use the async SQLAlchemy plugin. The example
+uses the original domain, use cases and HTTP handlers with a SQL repository.
+Set `MOUNTED_DATABASE_URL` to an asyncpg URL for a dedicated demo database
+(`postgresql+asyncpg://user:password@localhost/db`). Then run
+
+```sh
+uv run --extra postgres python -m examples.app.postgres
+uv run --extra postgres mounted dev examples.app.postgres:app
+```
+
+The first command creates and seeds the example table, preserving existing
+rows. Schema management is an explicit application responsibility. The
+server never runs DDL. As in the in-memory demo, use the test tokens locally.
+
+```python
+import os
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mounted import App, Inject
+from mounted.sqlalchemy import Database
+
+app = App(plugins=[Database(lambda: os.environ["MOUNTED_DATABASE_URL"])])
+
+
+@app.get("/database")
+async def database(session: Inject[AsyncSession]) -> int:
+    return await session.scalar(text("select 1"))
+```
+
+The URL factory runs at startup. The engine is application-scoped. Services
+that request `AsyncSession` in the same call share one session. Let the
+runtime commit the transaction after successful rendering. Use `flush()`
+when a handler needs database-generated values before returning. Errors or
+cancellation roll back and release the session. Shutdown disposes the pool.
+The demo locks the selected row until the transaction ends, which serializes
+concurrent completion attempts and also locks reads in this small example.
+
+The default test suite uses SQLite. Set `MOUNTED_TEST_DATABASE_URL` to a
+dedicated PostgreSQL test database to run the same tests and the deferred
+constraint and concurrency cases. Each test creates and drops its own schema.
+CI provides an ephemeral PostgreSQL service.
+
 ## Testing
 
 Install the `test` extra for client and pytest dependencies. Each call to
