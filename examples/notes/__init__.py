@@ -1,5 +1,6 @@
 """An authenticated CRUD resource using the SQLAlchemy plugin."""
 
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mounted import App, Plugin, http, needs
 from mounted.auth import JWT, Principal, role
+from mounted.queries import Limit, Offset, Page, paginate
 from mounted.sqlalchemy import Database
 
 metadata = MetaData()
@@ -59,6 +61,28 @@ class Notes(Plugin, scope="call"):
     async def list_notes(self) -> list[Note]:
         query = select(*PUBLIC).where(notes.c.owner == self.user.subject).order_by(notes.c.id)
         return [Note.model_validate(row) for row in (await self.session.execute(query)).mappings()]
+
+    @http.get("/notes/page", permissions=["notes:read"], tags=["Notes"])
+    async def page(
+        self,
+        limit: Limit = 25,
+        offset: Offset = 0,
+        sort: Literal["title", "-title", "id", "-id"] = "title",
+        title: Annotated[str, Field(max_length=200)] = "",
+    ) -> Page[Note]:
+        """Filter titles by literal case-insensitive substring, then order and page."""
+        query = select(*PUBLIC).where(notes.c.owner == self.user.subject)
+        return await paginate(
+            self.session,
+            query,
+            Note,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            columns={"title": notes.c.title, "id": notes.c.id},
+            unique=notes.c.id,
+            filters=(notes.c.title.icontains(title, autoescape=True),) if title else (),
+        )
 
     @http.get("/notes/{note_id}", permissions=["notes:read"], raises=[missing])
     async def get(self, note_id: UUID) -> Note:

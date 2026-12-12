@@ -45,3 +45,20 @@ The middleware consumes W3C trace context, emits a server span and records
 Configure OpenTelemetry providers and exporters in the host. The default API
 does not send data anywhere. The [in-memory test](tests/test_telemetry.py)
 shows explicit provider injection through a middleware factory.
+
+## Migrations and list queries
+
+Run `uv run python -m examples.notes.main` before serving the app. It calls
+`mounted.migrations.migrate(engine, directory)` to upgrade to the Alembic
+head. No DDL runs in ASGI startup. Versioned revisions belong to the app.
+The initial revision also recognizes the previous demo's table by column
+names and primary key. Only adopt a database from that example. Downgrading
+to base drops the table. Use a backup and test schema changes separately.
+
+`GET /notes/page?title=report&sort=-title&limit=10&offset=0` returns
+`items`, `total` and `next_offset`. Sorting accepts `id` or `title`
+and a leading minus for descending order. Filtering escapes SQL wildcards.
+`mounted.queries.paginate` takes the owner's existing SELECT, extra SQL
+predicates, a column allowlist and a unique tie breaker. Count and page
+are separate queries, so concurrent writes can move an offset boundary.
+The original `GET /notes` list remains available.
