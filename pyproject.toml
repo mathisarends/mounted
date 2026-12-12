@@ -10,7 +10,11 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.120,<1",
     "pydantic>=2.12,<3",
+    "uvicorn>=0.34,<1",
 ]
+
+[project.scripts]
+mounted = "mounted.cli:main"
 
 [dependency-groups]
 dev = [
@@ -24,6 +28,7 @@ dev = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 100

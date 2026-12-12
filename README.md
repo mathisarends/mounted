@@ -32,6 +32,36 @@ Declare `http.bearer(Actor, verify, error=login_required)` in a plugin's
 The verifier receives the token and either returns an actor or raises the
 declared 401 exception. Other handlers remain public.
 
+## Run the tasks example
+
+From the repository root, use Python 3.12+ and uv.
+
+```sh
+uv sync --locked
+uv run mounted check examples.app.main:app
+uv run mounted inspect examples.app.main:app tasks.complete
+uv run mounted export examples.app.main:app
+uv run mounted dev examples.app.main:app
+```
+
+In another terminal, try a public route and an authenticated write.
+
+```sh
+curl http://127.0.0.1:8000/health
+curl -X POST -H "Authorization: Bearer demo-alice" http://127.0.0.1:8000/tasks/00000000-0000-0000-0000-000000000001/completion
+```
+
+The demo has public test tokens. Use it locally only. Alice owns the first
+task and the blocked second task. Bob (`demo-bob`) owns the third. The
+[composition root](examples/app/main.py) creates a fresh store at startup
+and binds a repository per call so writes can be staged until commit.
+Sequential retries are idempotent. Concurrent writers would need a repository
+with atomic updates.
+
+The offline commands import your module and build the app without starting
+resources. Omit the handler name to inspect all registrations. Commands exit
+with 0 on success, 1 for an application error and 2 for invalid usage.
+
 ## Development
 
 Run `uv sync --locked`, then `uv run pytest`, `uv run ruff check` and
