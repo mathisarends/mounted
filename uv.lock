@@ -148,6 +148,13 @@ dependencies = [
     { name = "websockets" },
 ]
 
+[package.optional-dependencies]
+test = [
+    { name = "httpx2" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "httpx2" },
@@ -159,12 +166,16 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.120,<1" },
+    { name = "httpx2", marker = "extra == 'test'", specifier = ">=2" },
     { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.3" },
+    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=1" },
     { name = "python-multipart", specifier = ">=0.0.20,<1" },
     { name = "starlette", specifier = ">=0.48,<2" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
     { name = "websockets", specifier = ">=14,<18" },
 ]
+provides-extras = ["test"]
 
 [package.metadata.requires-dev]
 dev = [

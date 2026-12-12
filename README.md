@@ -128,6 +128,49 @@ Each invocation opens its own call scope and transaction. A disconnect
 cancels work in progress. Clients with no support for handshake headers
 would need a different authentication flow.
 
+## Testing
+
+Install the `test` extra for client and pytest dependencies. Each call to
+`app.test()` compiles a separate app, including its own middleware and
+startup and shutdown. It works while the original app is serving traffic.
+
+```python
+from examples.app.main import app, make_store
+from examples.app.tasks.infrastructure import MemoryStore
+
+store = make_store()
+with app.test(
+    overrides={MemoryStore: store}, headers={"Authorization": "Bearer demo-alice"}
+) as client:
+    response = client.post("/tasks/00000000-0000-0000-0000-000000000001/completion")
+    assert response.json()["status"] == "done"
+    assert store.writes == 1
+```
+
+Use `async with app.test() as client` and `await client.get("/health")` for
+async HTTP tests. The sync client also provides `websocket_connect`.
+Override a key with a class or typed factory to preserve its lifetime.
+An app-scoped instance is passed through directly so the test can inspect
+it. Supply a fresh instance per test. An explicit `Service` can change the
+lifetime subject to the usual build checks. Override a context with its own
+declaration, such as a test `http.bearer` verifier.
+
+For pytest, put the following in your top-level `conftest.py`. Tests can
+request `mounted_client` or `mounted_async_client`. Optionally define a
+`mounted_overrides` fixture returning a mapping of replacements.
+
+```python
+import pytest
+from examples.app.main import app
+
+pytest_plugins = ["mounted.testing.pytest"]
+
+
+@pytest.fixture
+def mounted_app():
+    return app
+```
+
 ## Development
 
 Run `uv sync --locked`, then `uv run pytest`, `uv run ruff check` and
