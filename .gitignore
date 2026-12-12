@@ -8,3 +8,7 @@ dist/
 *.egg-info/
 .coverage
 .upstream/
+.env
+.env.*
+!.env.example
+node_modules/

@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-from pathlib import Path
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -10,6 +9,7 @@ from mounted.auth import JWT
 from mounted.sqlalchemy import Database
 
 from . import create_app, metadata
+from .settings import NotesSettings
 
 
 def database_url():
@@ -28,12 +28,15 @@ async def initialize():
 if __name__ == "__main__":
     asyncio.run(initialize())
 else:
+    settings = NotesSettings.load()
     app = create_app(
-        Database(database_url),
+        Database(settings.database_url.get_secret_value),
         JWT(
-            key=Path(os.environ["MOUNTED_PUBLIC_KEY_FILE"]).read_bytes(),
+            key=settings.public_key_file.read_bytes(),
             algorithm="RS256",
-            issuer=os.environ["MOUNTED_ISSUER"],
-            audience=os.environ["MOUNTED_AUDIENCE"],
+            issuer=settings.issuer,
+            audience=settings.audience,
         ),
+        docs=settings.docs,
+        plugins=[settings.service()],
     )

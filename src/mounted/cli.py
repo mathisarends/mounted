@@ -26,6 +26,8 @@ def _arguments(argv):
     for command in ("dev", "check", "inspect", "export"):
         sub = commands.add_parser(command)
         sub.add_argument("target", type=_target, metavar="module:app")
+        if command == "check":
+            sub.add_argument("--json", action="store_true")
         if command == "inspect":
             sub.add_argument("name", nargs="?")
         if command == "dev":
@@ -44,8 +46,17 @@ def main(argv=None) -> int:
             app = getattr(importlib.import_module(module), attribute)
             if not isinstance(app, App):
                 raise TypeError("Expected a Mounted application")
-            app.build()
-            if args.command == "inspect":
+            plan = app.build()
+            if args.command == "check" and args.json:
+                result = json.dumps(
+                    {
+                        "ok": True,
+                        "handlers": len(plan.handlers),
+                        "providers": len(plan.providers),
+                        "plugins": len(plan.plugins),
+                    }
+                )
+            elif args.command == "inspect":
                 result = inspect_app(app, args.name)
             elif args.command == "export":
                 result = json.dumps(app.openapi(), sort_keys=True, indent=2, allow_nan=False)
@@ -59,14 +70,26 @@ def main(argv=None) -> int:
             print(result)
         return 0
     except BuildError as exc:
-        print(exc, file=sys.stderr)
+        diagnostic = {
+            "code": exc.code,
+            "owner": exc.owner,
+            "location": exc.location,
+            "message": str(exc),
+            "repair": exc.repair,
+        }
     except Exception as exc:
-        print(
-            f"Mounted {args.command} failed for {module}:{attribute} ({type(exc).__name__})",
-            file=sys.stderr,
-        )
+        diagnostic = {
+            "code": "application",
+            "owner": module,
+            "message": f"Mounted {args.command} failed for {module}:{attribute} ({type(exc).__name__})",
+            "repair": "Check the import target and configuration",
+        }
     finally:
         sys.path.pop(0)
+    print(
+        json.dumps(diagnostic) if getattr(args, "json", False) else diagnostic["message"],
+        file=sys.stderr,
+    )
     return 1
 
 
