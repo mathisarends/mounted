@@ -62,3 +62,20 @@ and a leading minus for descending order. Filtering escapes SQL wildcards.
 predicates, a column allowlist and a unique tie breaker. Count and page
 are separate queries, so concurrent writes can move an offset boundary.
 The original `GET /notes` list remains available.
+
+## Domain events and live updates
+
+Install `Realtime()` and inject `Events` into a call. Record immutable facts
+using `events.record(event)`. They are published locally only after a successful
+commit. A [feed](examples/notes/changes.py) maps one event type to a subject
+and a public payload. Subscribers never receive the private owner field.
+
+With a bearer token granting `notes:read`, open `GET /events/notes` for SSE
+or connect a read-only WebSocket at `/ws/notes`. The latter acknowledges
+with `{"type":"subscribed"}`. Each subsequent payload contains an ID and an
+action. Changes are checked against the subscriber's subject. Both connections
+recheck identity during delivery and on idle heartbeats. No SQL session is
+held open. Use a client supporting Authorization headers.
+
+This feed is process-local, with no replay. Clients must refresh their list
+after a reconnect. A queue of 64 pending items bounds each subscription.

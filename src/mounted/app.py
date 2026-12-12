@@ -68,15 +68,27 @@ class App(Routes):
         for node in plan.plugins:
             plugin = node.declaration
             if plugin.protocol:
-                if plugin.protocol in transports or node.scope != "app":
+                key = plugin.protocol
+                if key == "websocket":
+                    path = getattr(plugin, "path", "")
+                    if not path.startswith("/") or "{" in path:
+                        raise BuildError(
+                            "transport",
+                            node.owner,
+                            type(plugin),
+                            "Invalid WebSocket endpoint",
+                            "Use a fixed absolute path",
+                        )
+                    key = (key, path)
+                if key in transports or node.scope != "app":
                     raise BuildError(
                         "transport",
                         node.owner,
                         type(plugin),
                         "Invalid ASGI protocol registration",
-                        "Install one application plugin for each protocol",
+                        "Install one application plugin per protocol and WebSocket path",
                     )
-                transports[plugin.protocol] = plugin.transport(runtime)
+                transports[key] = plugin.transport(runtime)
         self._transports = transports
         self._runtime = runtime
         return plan
@@ -86,8 +98,17 @@ class App(Routes):
         self.build()
         return self._runtime
 
-    def transport(self, protocol: str):
+    def transport(self, protocol: str, *, path: str | None = None):
         self.build()
+        if protocol == "websocket":
+            if path is not None:
+                return self._transports[protocol, path]
+            sockets = [
+                v for k, v in self._transports.items() if isinstance(k, tuple) and k[0] == protocol
+            ]
+            if len(sockets) == 1:
+                return sockets[0]
+            raise KeyError("Select a WebSocket endpoint by path")
         return self._transports[protocol]
 
     def openapi(self) -> dict:
@@ -111,9 +132,11 @@ class App(Routes):
             await self._lifespan(receive, send)
             return
         self.build()
-        if protocol == "websocket" and protocol not in self._transports:
-            await send({"type": "websocket.close", "code": 1008})
-            return
+        if protocol == "websocket":
+            protocol = (protocol, scope["path"])
+            if protocol not in self._transports:
+                await send({"type": "websocket.close", "code": 1008})
+                return
         await self._transports[protocol](scope, receive, send)
 
     async def _lifespan(self, receive, send):

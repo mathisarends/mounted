@@ -9,8 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mounted import App, Plugin, http, needs
 from mounted.auth import JWT, Principal, role
+from mounted.events import Events, Realtime, Subscription
 from mounted.queries import Limit, Offset, Page, paginate
 from mounted.sqlalchemy import Database
+
+from .changes import Changed, LiveNotes, changes
 
 metadata = MetaData()
 notes = Table(
@@ -47,15 +50,19 @@ missing = http.error(Missing, status=404, code="note_missing")
 class Notes(Plugin, scope="call"):
     user = needs(Principal)
     session = needs(AsyncSession)
+    events = needs(Events)
 
     def owned(self, note_id: UUID):
         return (notes.c.owner == self.user.subject) & (notes.c.id == note_id)
 
-    async def one(self, statement) -> Note:
+    async def one(self, statement, action=None) -> Note:
         row = (await self.session.execute(statement)).mappings().one_or_none()
         if row is None:
             raise Missing
-        return Note.model_validate(row)
+        note = Note.model_validate(row)
+        if action:
+            self.events.record(Changed(note.id, self.user.subject, action))
+        return note
 
     @http.get("/notes", permissions=["notes:read"])
     async def list_notes(self) -> list[Note]:
@@ -93,20 +100,23 @@ class Notes(Plugin, scope="call"):
         note = await self.one(
             insert(notes)
             .values(id=uuid4(), owner=self.user.subject, **data.model_dump())
-            .returning(*PUBLIC)
+            .returning(*PUBLIC),
+            "created",
         )
         return http.Reply(note, {"Location": f"/notes/{note.id}"})
 
     @http.put("/notes/{note_id}", permissions=["notes:write"], raises=[missing])
     async def replace(self, note_id: UUID, data: NewNote) -> Note:
         return await self.one(
-            update(notes).where(self.owned(note_id)).values(**data.model_dump()).returning(*PUBLIC)
+            update(notes).where(self.owned(note_id)).values(**data.model_dump()).returning(*PUBLIC),
+            "updated",
         )
 
     @http.patch("/notes/{note_id}", permissions=["notes:write"], raises=[missing])
     async def edit(self, note_id: UUID, data: EditText) -> Note:
         return await self.one(
-            update(notes).where(self.owned(note_id)).values(text=data.text).returning(*PUBLIC)
+            update(notes).where(self.owned(note_id)).values(text=data.text).returning(*PUBLIC),
+            "updated",
         )
 
     @http.delete(
@@ -117,8 +127,20 @@ class Notes(Plugin, scope="call"):
         raises=[missing],
     )
     async def remove(self, note_id: UUID) -> None:
-        await self.one(delete(notes).where(self.owned(note_id)).returning(*PUBLIC))
+        await self.one(delete(notes).where(self.owned(note_id)).returning(*PUBLIC), "deleted")
 
 
 def create_app(database: Database, auth: JWT, *, docs=True, plugins=()) -> App:
-    return App(title="Notes", docs=docs, plugins=[database, auth, Notes(), *plugins])
+    return App(
+        title="Notes",
+        docs=docs,
+        plugins=[
+            database,
+            auth,
+            Notes(),
+            Realtime(),
+            LiveNotes(),
+            Subscription("/ws/notes", changes, permission="notes:read", verify=auth.verify),
+            *plugins,
+        ],
+    )
