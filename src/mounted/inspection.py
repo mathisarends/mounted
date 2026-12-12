@@ -24,18 +24,22 @@ def _binding(node: Node) -> str:
 
 
 def _services(plan: Plan, handler: Handler):
-    def describe(node):
-        parts = [_binding(node)]
-        for _, dependency in node.inputs:
-            child = plan.providers[dependency]
-            if not isinstance(child.declaration, Context):
-                parts.append(describe(child))
-        return " -> ".join(parts)
+    seen = set()
 
-    for key in dict.fromkeys(key for _, key in handler.inputs):
-        node = plan.providers[key]
-        if not isinstance(node.declaration, Context):
-            yield describe(node)
+    def describe(consumer, prefix):
+        keys = dict.fromkeys(key for _, key in consumer.inputs)
+        for key in keys:
+            node = plan.providers[key]
+            if isinstance(node.declaration, Context):
+                continue
+            if key in seen:
+                yield f"{prefix}{key.__name__} (shared)"
+                continue
+            seen.add(key)
+            yield prefix + _binding(node)
+            yield from describe(node, prefix + "  ")
+
+    yield from describe(handler, "")
 
 
 def _describe(plan, handler, contract):
@@ -57,8 +61,8 @@ def _describe(plan, handler, contract):
     for node in plan.dependencies(handler):
         if isinstance(node.declaration, Context):
             yield "context    " + _binding(node)
-    for line in _services(plan, handler):
-        yield "services   " + line
+    for index, line in enumerate(_services(plan, handler)):
+        yield ("services   " if not index else "           ") + line
     if access := getattr(recipe, "access", None):
         if access.permissions:
             yield "requires   " + ", ".join(access.permissions)

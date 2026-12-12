@@ -127,6 +127,11 @@ class App(Routes):
     def openapi(self) -> dict:
         return self.transport("http").openapi()
 
+    def openrpc(self, *, path: str | None = None) -> dict:
+        from .rpc.contract import document
+
+        return document(self.transport("websocket", path=path), self.openapi()["info"])
+
     def test(
         self,
         *,

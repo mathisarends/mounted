@@ -137,6 +137,10 @@ class Call(Scope):
         self._unit: UnitOfWork | None = None
         self._committed: list[Callable] = []
 
+    @property
+    def handler(self) -> Handler:
+        return self._handler
+
     def after_commit(self, callback: Callable):
         """Best-effort notification after a successful call, before resources close."""
         self._committed.append(callback)

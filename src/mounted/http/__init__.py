@@ -1,7 +1,7 @@
 """Public HTTP recipes. The integration itself lives in adapter.py."""
 
 from collections.abc import AsyncIterable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partialmethod
 
 from ..auth import Access, Policy
@@ -188,3 +188,28 @@ patch = _routes.patch
 delete = _routes.delete
 head = _routes.head
 options = _routes.options
+
+
+class Group(Routes):
+    def __init__(self, prefix: str, *, tags: Iterable[str] = (), raises: Iterable[Error] = ()):
+        if not prefix.startswith("/") or prefix.endswith("/"):
+            raise ValueError("Use an absolute prefix without a trailing slash")
+        self.prefix = prefix
+        self.tags = tuple(tags)
+        self.raises = tuple(raises)
+
+    def _declare(self, recipe):
+        if recipe.path and not recipe.path.startswith("/"):
+            raise ValueError("Use an empty suffix or start with /")
+        return registration(
+            replace(
+                recipe,
+                path=self.prefix + recipe.path,
+                tags=tuple(dict.fromkeys((*self.tags, *recipe.tags))),
+                raises=tuple(dict.fromkeys((*self.raises, *recipe.raises))),
+            )
+        )
+
+
+def group(prefix: str, *, tags: Iterable[str] = (), raises: Iterable[Error] = ()) -> Group:
+    return Group(prefix, tags=tags, raises=raises)

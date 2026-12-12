@@ -96,8 +96,9 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
         operation = {"operationId": c.handler.name, "responses": responses}
         if route.tags:
             operation["tags"] = list(route.tags)
-        if route.summary:
-            operation["summary"] = route.summary
+        operation["summary"] = (
+            route.summary or c.handler.name.replace("_", " ").replace(".", " ").title()
+        )
         if description := route.description or inspect.getdoc(c.handler.function):
             operation["description"] = description
         if isinstance(c.auth, CookieAuth):

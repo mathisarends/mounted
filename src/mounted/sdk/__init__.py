@@ -19,6 +19,10 @@ def _identifier(name):
 
 
 def _type(schema, ts):
+    if "const" in schema:
+        return json.dumps(schema["const"]) if ts else f"Literal[{schema['const']!r}]"
+    if "oneOf" in schema:
+        return " | ".join(_type(item, ts) for item in schema["oneOf"])
     if "$ref" in schema:
         return _identifier(schema["$ref"].split("/")[-1])
     if "enum" in schema:
