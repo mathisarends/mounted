@@ -80,7 +80,7 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
             success = {"description": "Success"}
         binary = {"type": "string", "format": "binary"}
         if not c.empty:
-            media = "application/octet-stream" if c.binary else "application/json"
+            media = c.media_type
             schema = binary if c.binary else schemas[c.output, "serialization"]
             success["content"] = {media: {"schema": schema}}
         responses = {str(route.status): success, **dict(_problems(c.errors))}

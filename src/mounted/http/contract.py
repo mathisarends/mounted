@@ -11,7 +11,7 @@ from ..boundary import validate_result
 from ..declarations import Context
 from ..graph import BuildError, Handler
 from ..runtime import Runtime
-from . import Bearer, Cookie, Error, Header, Reply, Route, Stream, Upload
+from . import Bearer, Cookie, Error, EventStream, Header, Reply, Route, Stream, Upload
 
 INVALID = Error(None, 422, "invalid_input")
 FORBIDDEN = Error(None, 403, "forbidden")
@@ -48,14 +48,20 @@ class Contract:
     def binary(self):
         return self.result in (bytes, Stream)
 
+    @property
+    def media_type(self):
+        if self.result is EventStream:
+            return "text/event-stream"
+        return "application/octet-stream" if self.binary else "application/json"
+
     def render(self, value):
         headers = {}
         if get_origin(self.handler.signature.return_annotation) is Reply:
             if not isinstance(value, Reply):
                 raise TypeError("Expected http.Reply")
             headers, value = value.headers, value.body
-        if self.result is Stream:
-            if not isinstance(value, Stream) or not hasattr(value.chunks, "__aiter__"):
+        if self.result in (Stream, EventStream):
+            if not isinstance(value, self.result) or not hasattr(value.chunks, "__aiter__"):
                 raise TypeError("Expected an asynchronous byte stream")
             return value, headers
         validated = validate_result(self.output, self.result, value)
@@ -201,9 +207,11 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
                 raise handler.error(
                     "result", "This status has no body", "Annotate the result as None"
                 )
-            if result is Stream and route.method == "HEAD":
+            if result in (Stream, EventStream) and route.method == "HEAD":
                 raise handler.error("result", "HEAD cannot stream", "Return None")
-            output = TypeAdapter(bytes if result is Stream else result)
+            output = TypeAdapter(
+                bytes if result is Stream else str if result is EventStream else result
+            )
             output.json_schema(mode="serialization")
         except BuildError:
             raise

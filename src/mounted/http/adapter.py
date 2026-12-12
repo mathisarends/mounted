@@ -15,7 +15,7 @@ from ..boundary import bearer_token
 from ..declarations import Plugin
 from ..ownership import resolve
 from ..runtime import Runtime
-from . import Error, Route, Stream, Upload
+from . import Error, EventStream, Route, Stream, Upload
 from .contract import FORBIDDEN, INTERNAL, INVALID, Contract, compile_routes
 from .openapi import document
 
@@ -103,7 +103,7 @@ async def arguments(request: Request, contract: Contract) -> dict:
     return result
 
 
-def _response(contract: Contract, result) -> Response:
+def _response(contract: Contract, result, runtime, request, context) -> Response:
     content, headers = contract.render(result)
     if any(
         key.lower() in {"content-length", "content-type", "transfer-encoding"} for key in headers
@@ -111,11 +111,30 @@ def _response(contract: Contract, result) -> Response:
         raise ValueError("Body framing is owned by the adapter")
     status = contract.handler.recipe.status
     if isinstance(content, Stream):
+
+        async def chunks():
+            async with runtime.connection():
+                iterator = aiter(content.chunks)
+                try:
+                    async for chunk in iterator:
+                        if isinstance(content, EventStream) and contract.auth:
+                            try:
+                                if await identity(request, contract) != context:
+                                    return
+                            except Rejected:
+                                return
+                        yield chunk
+                finally:
+                    if close := getattr(iterator, "aclose", None):
+                        await close()
+
+        if isinstance(content, EventStream):
+            headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **headers}
         return StreamingResponse(
-            content.chunks,
+            chunks(),
             status_code=status,
             headers=headers,
-            media_type="application/octet-stream",
+            media_type=contract.media_type,
         )
     if status in (204, 205):
         return Response(status_code=status, headers=headers)
@@ -144,7 +163,7 @@ def endpoint(runtime: Runtime, contract: Contract):
                         if isinstance(exc, mapping.exception):
                             raise Rejected(mapping) from exc
                     raise
-                response = _response(contract, value)
+                response = _response(contract, value, runtime, request, context)
                 if request.method == "HEAD":
                     response = Response(headers=response.headers, status_code=response.status_code)
             return response

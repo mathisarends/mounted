@@ -128,6 +128,11 @@ class Call(Scope):
         self._handler = handler
         self._invoked = False
         self._unit: UnitOfWork | None = None
+        self._committed: list[Callable] = []
+
+    def after_commit(self, callback: Callable):
+        """Best-effort notification after a successful call, before resources close."""
+        self._committed.append(callback)
 
     def participate(self, unit: UnitOfWork):
         """One atomic commit boundary per call."""
@@ -166,6 +171,12 @@ class Call(Scope):
         return await resolve(function(**arguments, **injected))
 
     async def _release(self, succeeded):
+        if succeeded:
+            for callback in self._committed:
+                try:
+                    await resolve(callback())
+                except Exception:
+                    logger.exception("Post-commit observer failed")
         if not succeeded and self._unit is not None:
             try:
                 await self._unit.rollback()
