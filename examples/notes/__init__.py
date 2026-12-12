@@ -96,5 +96,5 @@ class Notes(Plugin, scope="call"):
         await self.one(delete(notes).where(self.owned(note_id)).returning(*PUBLIC))
 
 
-def create_app(database: Database, auth: JWT) -> App:
-    return App(title="Notes", plugins=[database, auth, Notes()])
+def create_app(database: Database, auth: JWT, *, docs=True, plugins=()) -> App:
+    return App(title="Notes", docs=docs, plugins=[database, auth, Notes(), *plugins])

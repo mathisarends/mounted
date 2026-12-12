@@ -2,6 +2,7 @@
 
 A composable Python backend framework under development for Python 3.12+.
 [SPEC.md](SPEC.md) describes the design and acceptance criteria.
+The [application guide](GUIDE.md) covers configuration and runtime integrations.
 
 ## First route
 
