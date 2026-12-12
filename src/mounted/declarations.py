@@ -60,6 +60,10 @@ class Plugin:
 
     def __init_subclass__(cls, *, scope: Lifetime | None = None, **kwargs):
         super().__init_subclass__(**kwargs)
+        if isinstance(vars(cls).get("scope"), _Field):
+            raise TypeError(
+                "scope is reserved for the plugin lifetime. Rename the dependency field"
+            )
         if scope is not None:
             cls.scope = scope
 

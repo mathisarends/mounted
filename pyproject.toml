@@ -31,13 +31,19 @@ postgres = [
 auth = [
     "pyjwt[crypto]>=2.12,<3",
 ]
+agents = [
+    "harnessed>=0.37,<0.38",
+    "mcp>=2.3,<3",
+]
 
 [dependency-groups]
 dev = [
     "aiosqlite>=0.20,<1",
     "alembic>=1.14,<2",
     "asyncpg>=0.30,<1",
+    "harnessed>=0.37,<0.38",
     "httpx2>=2",
+    "mcp>=2.3,<3",
     "opentelemetry-sdk>=1.30,<2",
     "pyjwt[crypto]>=2.12,<3",
     "pytest>=8.3",

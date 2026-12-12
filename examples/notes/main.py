@@ -31,14 +31,15 @@ if __name__ == "__main__":
     asyncio.run(initialize())
 else:
     settings = NotesSettings.load()
+    auth = JWT(
+        key=settings.public_key_file.read_bytes(),
+        algorithm="RS256",
+        issuer=settings.issuer,
+        audience=settings.audience,
+    )
     app = create_app(
         Database(settings.database_url.get_secret_value),
-        JWT(
-            key=settings.public_key_file.read_bytes(),
-            algorithm="RS256",
-            issuer=settings.issuer,
-            audience=settings.audience,
-        ),
+        auth,
         docs=settings.docs,
         plugins=[settings.service()],
     )
