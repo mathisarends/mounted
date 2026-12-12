@@ -6,6 +6,7 @@ from .graph import BuildError, Handler, Plan, build
 from .runtime import (
     Call,
     CallFinished,
+    Connection,
     Runtime,
     Scope,
     Started,
@@ -33,6 +34,7 @@ __all__ = [
     "BuildError",
     "Call",
     "CallFinished",
+    "Connection",
     "Context",
     "Handler",
     "Inject",

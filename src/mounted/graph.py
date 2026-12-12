@@ -67,6 +67,7 @@ class Plan:
     nodes: tuple[Node, ...]
     providers: Mapping[type, Node]
     handlers: tuple[Handler, ...]
+    plugins: tuple[Node, ...]
 
     def handlers_for(self, recipe: type) -> tuple[Handler, ...]:
         return tuple(h for h in self.handlers if type(h.recipe) is recipe)
@@ -254,7 +255,8 @@ def build(
         names.add((kind, handler.name))
 
     order = _validate(nodes, providers, handlers)
-    return Plan(order, MappingProxyType(providers), tuple(handlers))
+    declared = tuple(node for node in nodes if isinstance(node.declaration, Plugin))
+    return Plan(order, MappingProxyType(providers), tuple(handlers), declared)
 
 
 def _validate(

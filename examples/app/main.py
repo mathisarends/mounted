@@ -19,13 +19,14 @@ def make_store() -> MemoryStore:
     return MemoryStore(SEED)
 
 
-def create_app(store_factory=make_store) -> App:
+def create_app(store_factory=make_store, *, extra_plugins=()) -> App:
     app = App(
         plugins=[
             Authentication(),
             Service(MemoryStore, store_factory),
             Service(TaskRepository, MemoryTasks, scope="call"),
             FEATURE,
+            *extra_plugins,
         ]
     )
 

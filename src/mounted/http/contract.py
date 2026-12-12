@@ -2,11 +2,12 @@
 
 import inspect
 import re
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import TypeAdapter
 
+from ..boundary import validate_result
 from ..declarations import Context
 from ..graph import BuildError, Handler
 from ..runtime import Runtime
@@ -37,10 +38,7 @@ class Contract:
     errors: tuple[Error, ...]
 
     def render(self, value: Any) -> bytes:
-        result = self.handler.signature.return_annotation
-        if is_dataclass(result) and not isinstance(value, dict):
-            value = {field.name: getattr(value, field.name) for field in fields(result)}
-        validated = self.output.validate_python(value, from_attributes=True)
+        validated = validate_result(self.output, self.handler.signature.return_annotation, value)
         return self.output.dump_json(validated, by_alias=True, warnings="error")
 
 

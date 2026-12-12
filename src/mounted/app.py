@@ -48,9 +48,9 @@ class App:
         plan = build(self._plugins, self._functions)
         runtime = Runtime(plan, timeout=self._timeout)
         transports = {}
-        for node in plan.nodes:
+        for node in plan.plugins:
             plugin = node.declaration
-            if isinstance(plugin, Plugin) and plugin.protocol:
+            if plugin.protocol:
                 if plugin.protocol in transports or node.scope != "app":
                     raise BuildError(
                         "transport",

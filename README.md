@@ -62,6 +62,33 @@ The offline commands import your module and build the app without starting
 resources. Omit the handler name to inspect all registrations. Commands exit
 with 0 on success, 1 for an application error and 2 for invalid usage.
 
+## Optional WebSocket RPC
+
+Run `uv run mounted dev examples.app.with_rpc:app` for the
+[second composition](examples/app/with_rpc.py). It installs an authenticated
+`RPC("/rpc", identity=Actor, verify=verify, denied=LoginRequired)` endpoint
+and a separate [TasksRPC plugin](examples/app/tasks/rpc.py). Only methods
+with `@rpc.method(...)` become reachable. The HTTP contract stays unchanged.
+
+Connect to `ws://127.0.0.1:8000/rpc` with the handshake header
+`Authorization: Bearer demo-alice`. Send one JSON object per text frame.
+
+```json
+{"id": 1, "method": "tasks.complete", "params": {"task_id": "00000000-0000-0000-0000-000000000001"}}
+```
+
+The reply echoes the string or integer ID. A successful call returns a
+`result`, and an error returns an `error` object with a public `code`.
+Invalid envelopes have a null ID. For example, completing the blocked task
+returns `{"id": 2, "error": {"code": "task_blocked"}}` for request 2.
+
+This prototype processes messages sequentially on each connection. The
+endpoint verifies the bearer at connection time and checks it against the
+original identity before each invocation. Revocation closes the connection.
+Each invocation opens its own call scope and transaction. A disconnect
+cancels work in progress. Clients with no support for handshake headers
+would need a different authentication flow.
+
 ## Development
 
 Run `uv sync --locked`, then `uv run pytest`, `uv run ruff check` and
@@ -98,6 +125,12 @@ or on a service, never in class attributes.
    Declare trusted keys via `Context(Actor)` in `services`. The context must
    match the handler's required keys exactly. Serialize the result inside the
    block and deliver it after exit. See [the complete example](tests/test_extension.py).
+
+For an ASGI integration, set the plugin's `protocol` to the ASGI scope type
+and implement `transport(runtime)` to return an ASGI callable during build.
+Use `async with runtime.connection() as connection` for a long-lived session,
+then `async with connection.call(handler) as call` for each message in its
+owning task. Register connection cleanup with `connection.effect(...)`.
 
 Run a standalone plan with `async with Runtime(plan)`. A service or plugin can
 register cleanup in `setup(scope)`. Call-scoped resources can enlist one unit
