@@ -3,6 +3,35 @@
 A composable Python backend framework under development for Python 3.12+.
 [SPEC.md](SPEC.md) describes the design and acceptance criteria.
 
+## First route
+
+```python
+from mounted import App
+
+app = App()
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+```
+
+Use an ASGI server with lifespan enabled. `app.build()` validates and freezes
+declarations without starting the app. `app.openapi()` and `GET /openapi.json`
+return the same contract. With a transport-only async test client, wrap the
+test in `async with app.runtime` to run startup and shutdown.
+
+Use `@http.get` and `@http.post` on plugin methods. Path placeholders are
+required scalar arguments. Other scalars come from the query string and one
+structured argument can consume a JSON body. The return annotation determines
+the public response. List exception mappings in `raises` with
+`http.error(ExceptionType, status=409, code="task_blocked")`.
+
+Declare `http.bearer(Actor, verify, error=login_required)` in a plugin's
+`services` to supply a trusted identity to handlers requiring `Inject[Actor]`.
+The verifier receives the token and either returns an actor or raises the
+declared 401 exception. Other handlers remain public.
+
 ## Development
 
 Run `uv sync --locked`, then `uv run pytest`, `uv run ruff check` and

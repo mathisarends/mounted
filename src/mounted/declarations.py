@@ -52,6 +52,7 @@ def needs[T](key: type[T]) -> _Field[T]:
 
 class Plugin:
     scope: ClassVar[Lifetime] = "app"
+    protocol: ClassVar[str | None] = None
     accepts: ClassVar[type | None] = None
     services: tuple[Service | Context, ...] = ()
     plugins: tuple["Plugin", ...] = ()
