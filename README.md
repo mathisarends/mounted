@@ -144,7 +144,11 @@ with 0 on success, 1 for an application error and 2 for invalid usage.
 
 Use `items = http.group("/v1/items", tags=["items"], raises=[missing])` and
 `@items.get("/{item_id}")`. An empty suffix addresses the exact prefix.
-Route-specific errors and tags extend the group. Declare shared dependencies
+Use `items.group("/{item_id}", raises=[missing])` to extend the prefix and
+inherit the parent's tags and errors. Route-specific errors and tags extend
+the group. A custom `http.error(..., title="Item missing", type_base="https://example.org/problems/")`
+uses the supplied title and prefixes its code to produce the problem type URI.
+Declare shared dependencies
 with `needs()` only for methods that use them. Each field is bound on activation.
 For direct unit tests, `mounted.testing.bind(View(), service=fake)` supplies all
 declared fields on an isolated copy. Use `app.test()` for lifecycle tests.
@@ -184,10 +188,13 @@ class Chat(Plugin, scope="call"):
 
 
 def create_app(authenticate):
-    return App(plugins=[
-        Context(str), Chat(),
-        Channel("/chat", identity=str, authenticate=authenticate),
-    ])
+    return App(
+        plugins=[
+            Context(str),
+            Chat(),
+            Channel("/chat", identity=str, authenticate=authenticate),
+        ]
+    )
 ```
 
 Declare exactly one object named `params` per operation. The actor is injected
