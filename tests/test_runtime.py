@@ -215,3 +215,42 @@ async def test_shutdown_cancels_and_drains_call_before_pool(owner):
     await asyncio.gather(runtime.stop(), runtime.stop())
     assert task.cancelled()
     assert log == ["call", "pool"]
+
+
+async def test_connection_shutdown_preserves_child_order_and_observer_order(owner):
+    events = []
+    ready = asyncio.Event()
+
+    class First(Plugin):
+        pool = needs(Pool)
+
+        @hook(Started)
+        def start(self, event):
+            events.append("first")
+
+    class Second(Plugin):
+        def setup(self, scope):
+            scope.effect(lambda: events.append("root"))
+
+        @hook(Started)
+        def start(self, event):
+            events.append("second")
+
+    plan = build([First(), Second(), *declarations()])
+    runtime = Runtime(plan, owner_factory=owner, timeout=0)
+
+    async def session():
+        async with runtime.connection() as connection:
+            connection.effect(lambda: events.append("connection"))
+            async with connection.call(plan.handlers[0]) as call:
+                await call.invoke({"number": 1}, context={str: "user"})
+                call.effect(lambda: events.append("call"))
+                ready.set()
+                await asyncio.Event().wait()
+
+    await runtime.start()
+    task = asyncio.create_task(session())
+    await asyncio.wait_for(ready.wait(), timeout=2)
+    await runtime.stop()
+    assert task.cancelled()
+    assert events == ["first", "second", "call", "connection", "root"]

@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
+from ..boundary import bearer_token
 from ..declarations import Plugin
 from ..ownership import resolve
 from ..runtime import Runtime
@@ -35,9 +36,8 @@ async def identity(request: Request, contract: Contract) -> dict:
     auth = contract.auth
     if not auth:
         return {}
-    values = request.headers.getlist("authorization")
-    scheme, _, token = values[0].partition(" ") if len(values) == 1 else ("", "", "")
-    if scheme.lower() != "bearer" or not token or any(char.isspace() for char in token):
+    token = bearer_token(request.headers)
+    if token is None:
         raise Rejected(auth.error)
     try:
         actor = await resolve(auth.verify(token))
