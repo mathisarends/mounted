@@ -1,0 +1,3 @@
+\getenv password NOTES_DB_PASSWORD
+CREATE ROLE notes_api LOGIN PASSWORD :'password';
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

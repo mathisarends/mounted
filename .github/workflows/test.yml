@@ -51,3 +51,20 @@ jobs:
           HARNESSED_SOURCE: .upstream
           MOUNTED_TEST_TYPESCRIPT: "1"
           MOUNTED_TEST_DATABASE_URL: postgresql+asyncpg://postgres:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/mounted_test
+
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: docker build -t mounted-notes:local .
+      - run: uv run --locked python deploy/smoke.py --typescript
+      - run: uv run --locked python benchmarks/asgi.py --requests 200 --concurrency 5

@@ -151,3 +151,71 @@ Give each identity a separate server. In a long-lived host, construct
 session and keep the app runtime open. The callback must resolve a trusted
 principal on every invocation. See the [walkthrough](examples/notes/demo.py).
 No agent SDK is imported by a normal HTTP app.
+
+## Local deployment and limits
+
+The Compose example runs one Notes worker and PostgreSQL on a private Docker
+network. To exercise it from the checkout with Docker Compose, Node and npx,
+run these commands. The second command creates a new project with temporary
+credentials, migrates it, tests JWT and CRUD access, waits for the outbox
+consumer and reads the note through a generated TypeScript client. It removes
+its own database and containers on exit. Omit `--typescript` to skip Node.
+
+```sh
+docker build -t mounted-notes:local .
+uv run --locked python deploy/smoke.py --typescript
+```
+
+For a persistent local instance, set the following environment variables in
+the shell running Compose. Use separate random hex strings for
+`POSTGRES_PASSWORD` (database owner) and `NOTES_DB_PASSWORD` (API user).
+Set `MOUNTED_PUBLIC_KEY_FILE` to the issuer's public RSA PEM path,
+`MOUNTED_ISSUER` and `MOUNTED_AUDIENCE` to the expected claims.
+Keep the signing key with the issuer. The local Compose example passes
+database credentials via environment variables. Keep them out of source
+control and replace this mechanism with your deployment's secret store.
+
+```sh
+docker compose up --wait
+curl http://127.0.0.1:8000/health/ready
+docker compose down
+```
+
+PostgreSQL initializes the API role on first use of the data volume.
+Changing an environment variable later does not rotate a stored password.
+The migration container upgrades the schema and grants the API role the
+table permissions it uses. The API runs as UID 10001 with a read-only root
+filesystem. It listens on the host's loopback interface on `MOUNTED_PORT`
+(default 8000). Readiness queries the migrated outbox. The documentation
+UIs are disabled in the image. The OpenAPI document remains available at
+`/openapi.json`.
+
+`mounted.security.Protection` wraps ASGI HTTP requests and WebSocket handshakes
+before routing. The Notes server accepts exact names from `MOUNTED_ALLOWED_HOSTS`
+(a JSON array, default `["localhost","127.0.0.1"]`). Keep `127.0.0.1` for the
+health probe. The default `MOUNTED_RATE_BURST` is 60 per peer and
+`MOUNTED_RATE_PER_SECOND` restores ten tokens per second. Buckets are local
+to one application, with at most 10,000 peers. New peers receive 429 until
+space becomes available. A denied handshake closes with code 1008.
+`MOUNTED_MAX_BODY` defaults to 1 MiB. HTTP bodies are buffered with a ten
+second deadline. Invalid Host or length returns 400, an oversized body
+returns 413, a slow upload returns 408 and rate limiting returns 429 with
+`Retry-After`. These checks precede HTTP telemetry and operation contracts.
+Message limits for established WebSockets belong to the transport and server.
+
+For public use, terminate TLS at an ingress and set connection, header,
+request and global rate limits there. The image disables proxy header
+processing. Behind a proxy, this worker sees the proxy as a single peer.
+Review [Uvicorn's proxy settings](https://www.uvicorn.org/settings/)
+and the [OWASP REST security guidance](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)
+before changing the trust boundary. This example does not provision a public
+endpoint, TLS, backups, shared rate limits or a durable event broker.
+
+## Benchmark
+
+Run `uv run --locked python benchmarks/asgi.py --requests 1000 --concurrency 10`
+for a JSON report with throughput and p50/p95 latency. It warms up 50 calls,
+checks each response and times a typed echo route through the in-process
+async test client and ASGI protection. It excludes network, authentication
+and database costs. Measure real workloads on the target infrastructure to
+set capacity limits.

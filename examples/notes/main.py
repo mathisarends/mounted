@@ -4,10 +4,14 @@ import asyncio
 import os
 from pathlib import Path
 
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from mounted import Inject
 from mounted.auth import JWT
+from mounted.jobs import outbox
 from mounted.migrations import migrate
+from mounted.security import Protection
 from mounted.sqlalchemy import Database
 from mounted.telemetry import Telemetry
 
@@ -41,6 +45,19 @@ else:
         Database(settings.database_url.get_secret_value),
         auth,
         docs=settings.docs,
-        plugins=[settings.service()],
+        plugins=[
+            settings.service(),
+            Protection(
+                hosts=settings.allowed_hosts,
+                burst=settings.rate_burst,
+                per_second=settings.rate_per_second,
+                max_body=settings.max_body,
+            ),
+        ],
     )
     app.add_middleware(Telemetry)
+
+    @app.get("/health/ready")
+    async def ready(db: Inject[AsyncSession]) -> dict[str, str]:
+        await db.execute(select(outbox.c.id).limit(1))
+        return {"status": "ok"}
