@@ -14,6 +14,7 @@ from ..runtime import Runtime
 from . import Bearer, Cookie, Error, Header, Reply, Route, Stream, Upload
 
 INVALID = Error(None, 422, "invalid_input")
+FORBIDDEN = Error(None, 403, "forbidden")
 INTERNAL = Error(None, 500, "internal_error")
 TEMPLATE = re.compile(r"{([a-zA-Z_]\w*)}")
 
@@ -168,7 +169,14 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
             )
         paths.add(key)
         auth = _auth(runtime, handler)
-        errors = (*((auth.error,) if auth else ()), *route.raises, INVALID, INTERNAL)
+        route.access.validate(handler, auth.key if auth else None)
+        errors = (
+            *((auth.error,) if auth else ()),
+            *((FORBIDDEN,) if route.access.needs else ()),
+            *route.raises,
+            INVALID,
+            INTERNAL,
+        )
         for error in errors:
             if not (400 <= error.status < 600 and re.fullmatch("[a-z][a-z0-9_]*", error.code)):
                 raise handler.error(

@@ -46,6 +46,7 @@ class Procedure:
             raise handler.error(
                 "rpc.context", "Unsupported context", "Use the endpoint's identity type"
             )
+        handler.recipe.access.validate(handler, identity if contexts else None)
         if handler.signature.return_annotation is inspect.Signature.empty:
             raise handler.error("rpc.result", "Missing result type", "Annotate the method result")
         try:
@@ -72,6 +73,9 @@ class Procedure:
     async def execute(self, connection: Connection, request: Request, actor):
         async with connection.call(self.handler) as call:
             params = self.validate(request.params)
+            access = self.handler.recipe.access
+            if access.needs and not await access.allows(self.handler, actor, params):
+                raise Rejected("forbidden")
             context = {self.identity: actor} if self.identity else {}
             try:
                 result = await call.invoke(params, context=context)

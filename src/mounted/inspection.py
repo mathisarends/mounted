@@ -59,6 +59,11 @@ def _describe(plan, handler, contract):
             yield "context    " + _binding(node)
     for line in _services(plan, handler):
         yield "services   " + line
+    if access := getattr(recipe, "access", None):
+        if access.permissions:
+            yield "requires   " + ", ".join(access.permissions)
+        if access.policies:
+            yield "policies   " + ", ".join(p.name for p in access.policies)
     yield "output     " + _type_name(handler.signature.return_annotation)
     if contract:
         errors = sorted(contract.errors, key=lambda e: e.status)

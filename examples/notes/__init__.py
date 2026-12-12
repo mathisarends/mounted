@@ -1,0 +1,100 @@
+"""An authenticated CRUD resource using the SQLAlchemy plugin."""
+
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field
+from sqlalchemy import Column, MetaData, String, Table, Text, Uuid, delete, insert, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mounted import App, Plugin, http, needs
+from mounted.auth import JWT, Principal, role
+from mounted.sqlalchemy import Database
+
+metadata = MetaData()
+notes = Table(
+    "mounted_notes",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("owner", String, nullable=False, index=True),
+    Column("title", String(200), nullable=False),
+    Column("text", Text, nullable=False),
+)
+PUBLIC = (notes.c.id, notes.c.title, notes.c.text)
+
+
+class NewNote(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    text: str
+
+
+class EditText(BaseModel):
+    text: str
+
+
+class Note(NewNote):
+    id: UUID
+
+
+class Missing(Exception):
+    pass
+
+
+missing = http.error(Missing, status=404, code="note_missing")
+
+
+class Notes(Plugin, scope="call"):
+    user = needs(Principal)
+    session = needs(AsyncSession)
+
+    def owned(self, note_id: UUID):
+        return (notes.c.owner == self.user.subject) & (notes.c.id == note_id)
+
+    async def one(self, statement) -> Note:
+        row = (await self.session.execute(statement)).mappings().one_or_none()
+        if row is None:
+            raise Missing
+        return Note.model_validate(row)
+
+    @http.get("/notes", permissions=["notes:read"])
+    async def list_notes(self) -> list[Note]:
+        query = select(*PUBLIC).where(notes.c.owner == self.user.subject).order_by(notes.c.id)
+        return [Note.model_validate(row) for row in (await self.session.execute(query)).mappings()]
+
+    @http.get("/notes/{note_id}", permissions=["notes:read"], raises=[missing])
+    async def get(self, note_id: UUID) -> Note:
+        return await self.one(select(*PUBLIC).where(self.owned(note_id)))
+
+    @http.post("/notes", status=201, permissions=["notes:write"])
+    async def create(self, data: NewNote) -> http.Reply[Note]:
+        note = await self.one(
+            insert(notes)
+            .values(id=uuid4(), owner=self.user.subject, **data.model_dump())
+            .returning(*PUBLIC)
+        )
+        return http.Reply(note, {"Location": f"/notes/{note.id}"})
+
+    @http.put("/notes/{note_id}", permissions=["notes:write"], raises=[missing])
+    async def replace(self, note_id: UUID, data: NewNote) -> Note:
+        return await self.one(
+            update(notes).where(self.owned(note_id)).values(**data.model_dump()).returning(*PUBLIC)
+        )
+
+    @http.patch("/notes/{note_id}", permissions=["notes:write"], raises=[missing])
+    async def edit(self, note_id: UUID, data: EditText) -> Note:
+        return await self.one(
+            update(notes).where(self.owned(note_id)).values(text=data.text).returning(*PUBLIC)
+        )
+
+    @http.delete(
+        "/notes/{note_id}",
+        status=204,
+        permissions=["notes:delete"],
+        policies=[role("editor")],
+        raises=[missing],
+    )
+    async def remove(self, note_id: UUID) -> None:
+        await self.one(delete(notes).where(self.owned(note_id)).returning(*PUBLIC))
+
+
+def create_app(database: Database, auth: JWT) -> App:
+    return App(title="Notes", plugins=[database, auth, Notes()])

@@ -128,6 +128,64 @@ Each invocation opens its own call scope and transaction. A disconnect
 cancels work in progress. Clients with no support for handshake headers
 would need a different authentication flow.
 
+## JWT and authorization
+
+Install the `auth` extra for JWT verification. Configure a trusted issuer,
+audience and one fixed algorithm per verifier. The application supplies a
+public RSA key for RS256 or a symmetric key of at least 32 bytes for HS256.
+See [PyJWT's verification options](https://pyjwt.readthedocs.io/en/stable/api.html#jwt.decode)
+and [RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html#section-3).
+
+```python
+import os
+from pathlib import Path
+
+from mounted import App, Inject
+from mounted.auth import JWT, Policy, Principal, role
+
+auth = JWT(
+    key=Path(os.environ["MOUNTED_PUBLIC_KEY_FILE"]).read_bytes(),
+    algorithm="RS256",
+    issuer=os.environ["MOUNTED_ISSUER"],
+    audience=os.environ["MOUNTED_AUDIENCE"],
+)
+app = App(plugins=[auth])
+own = Policy("own-account", lambda user, args: user.subject == args["account"])
+
+
+@app.get("/accounts/{account}", permissions=["account:read"], policies=[role("member"), own])
+async def account_details(account: str, user: Inject[Principal]) -> dict[str, str]:
+    return {"subject": user.subject}
+```
+
+The verifier requires `iss`, `aud`, `exp` and `sub`. Numeric dates use integer
+seconds. It combines the `permissions` string array and space-separated
+`scope` into a set. The optional `roles` claim is a string array.
+Installing the verifier leaves public routes public. Request `Principal`
+or declare access rules to require credentials.
+
+All declared permissions and policies must pass. Predicates receive the
+verified principal and validated public arguments with defaults. Sync and
+async checks run before call-scoped services are activated. Invalid credentials
+produce 401. A denied rule produces 403. OpenAPI includes `x-permissions` and
+`x-policies`, and `mounted inspect` lists both. Apply rules independently to
+`@rpc.method` and configure `RPC(..., identity=Principal, verify=auth.verify,
+denied=LoginRequired)` with `LoginRequired` from `mounted.auth`.
+
+The [Notes example](examples/notes/__init__.py) combines PostgreSQL with
+authenticated CRUD. Configure the three variables above plus
+`MOUNTED_DATABASE_URL` as described below, then run
+
+```sh
+uv run --extra postgres --extra auth python -m examples.notes.main
+uv run --extra postgres --extra auth mounted dev examples.notes.main:app
+```
+
+Use an access token from your issuer in Swagger UI at `/docs`. The app uses
+`notes:read`, `notes:write` and `notes:delete`. Deletion also requires the
+`editor` role. Every database lookup is restricted to the token subject.
+Token issuance and automatic key rotation remain with your identity provider.
+
 ## PostgreSQL and SQLAlchemy
 
 Install the `postgres` extra to use the async SQLAlchemy plugin. The example

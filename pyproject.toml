@@ -25,12 +25,16 @@ postgres = [
     "asyncpg>=0.30,<1",
     "sqlalchemy[asyncio]>=2.0.36,<3",
 ]
+auth = [
+    "pyjwt[crypto]>=2.12,<3",
+]
 
 [dependency-groups]
 dev = [
     "aiosqlite>=0.20,<1",
     "asyncpg>=0.30,<1",
     "httpx2>=2",
+    "pyjwt[crypto]>=2.12,<3",
     "pytest>=8.3",
     "pytest-asyncio>=1",
     "ruff>=0.11",

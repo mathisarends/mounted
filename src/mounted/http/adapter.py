@@ -10,12 +10,13 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.routing import Match
 
+from ..auth import Principal
 from ..boundary import bearer_token
 from ..declarations import Plugin
 from ..ownership import resolve
 from ..runtime import Runtime
 from . import Error, Route, Stream, Upload
-from .contract import INTERNAL, INVALID, Contract, compile_routes
+from .contract import FORBIDDEN, INTERNAL, INVALID, Contract, compile_routes
 from .openapi import document
 
 
@@ -131,6 +132,11 @@ def endpoint(runtime: Runtime, contract: Contract):
             async with runtime.call(contract.handler) as call:
                 context = await identity(request, contract)
                 values = await arguments(request, contract)
+                access = contract.handler.recipe.access
+                if access.needs and not await access.allows(
+                    contract.handler, context[Principal], values
+                ):
+                    raise Rejected(FORBIDDEN)
                 try:
                     value = await call.invoke(values, context=context)
                 except Exception as exc:

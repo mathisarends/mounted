@@ -4,6 +4,7 @@ from collections.abc import AsyncIterable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partialmethod
 
+from ..auth import Access, Policy
 from ..declarations import Context, registration
 
 
@@ -34,11 +35,14 @@ def error(exception: type[Exception], *, status: int, code: str) -> Error:
 class Bearer(Context):
     verify: Callable
     error: Error
+    bearer_format: str | None = None
 
 
-def bearer(key: type, verify: Callable, *, error: Error) -> Bearer:
+def bearer(
+    key: type, verify: Callable, *, error: Error, bearer_format: str | None = None
+) -> Bearer:
     """Declare one trusted value from a sync or async bearer-token verifier."""
-    return Bearer(key, verify, error)
+    return Bearer(key, verify, error, bearer_format)
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,11 @@ class Route:
     summary: str | None = None
     description: str | None = None
     tags: tuple[str, ...] = ()
+    access: Access = Access()
+
+    @property
+    def needs(self):
+        return self.access.needs
 
 
 @dataclass(frozen=True)
@@ -107,10 +116,20 @@ class Routes:
         summary: str | None = None,
         description: str | None = None,
         tags: Iterable[str] = (),
+        permissions: Iterable[str] = (),
+        policies: Iterable[Policy] = (),
     ):
         return self._declare(
             Route(
-                method.upper(), path, name, tuple(raises), status, summary, description, tuple(tags)
+                method.upper(),
+                path,
+                name,
+                tuple(raises),
+                status,
+                summary,
+                description,
+                tuple(tags),
+                Access.from_options(permissions, policies),
             )
         )
 
