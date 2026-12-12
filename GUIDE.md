@@ -79,3 +79,23 @@ held open. Use a client supporting Authorization headers.
 
 This feed is process-local, with no replay. Clients must refresh their list
 after a reconnect. A queue of 64 pending items bounds each subscription.
+
+## Jobs and transactional outbox
+
+Install `Database(...)` and `Jobs()` and migrate the outbox table (see the
+[second Notes revision](examples/notes/migrations/versions/0002_jobs.py)).
+Declare a method with `@job("notes.activity", attempts=3, retry_delay=1)`.
+Inject `Outbox` into the writer and call
+`await queue.enqueue("notes.activity", delay=5, event_id=..., owner=..., action=...)`.
+The row and business update commit or roll back together. The consumer gets
+a fresh scope, no HTTP credentials and its own transaction. `GET /activity`
+shows the resulting counts for the authenticated subject.
+
+Delay and retry intervals use seconds. Use `@job("tick", every=60)` on a
+method with no public arguments for a recurring fixed-delay job. Run a
+single in-process worker per app, or set `Jobs(enabled=False)` for a producer.
+PostgreSQL claims use skip-locked rows and a 60-second lease, with a
+45-second invocation timeout. Delivery is at least once. Use a stable key
+for idempotent effects. Retries back off exponentially up to an hour.
+Exhausted jobs remain in `mounted_outbox` with `failed=true` for inspection.
+Review the cause before manually rescheduling a failure.

@@ -54,6 +54,13 @@ class Scope:
         self._owner = owner
         self._plugins: dict[Node, Plugin] = {}
         self._observers: list[tuple[type, Callable]] = []
+        self._workers: list[Callable] = []
+
+    def worker(self, run: Callable):
+        """Register a coroutine factory during app setup, before accepting calls."""
+        if isinstance(self, (Call, Connection)) or self.runtime._running:
+            raise RuntimeError("Workers must be registered during application setup")
+        self._workers.append(run)
 
     def __getitem__[T](self, key: type[T]) -> T:
         return self._owner[key]
@@ -201,6 +208,7 @@ class Runtime:
         self._root: Scope | None = None
         self._active: dict[asyncio.Task, asyncio.Future] = {}
         self._running = False
+        self._workers = []
         self._lifecycle = asyncio.Lock()
 
     async def start(self):
@@ -221,6 +229,7 @@ class Runtime:
                 raise
             self._root = root
             self._running = True
+            self._workers = [asyncio.create_task(run()) for run in root._workers]
 
     @contextmanager
     def _work(self):
@@ -283,6 +292,10 @@ class Runtime:
                 if done in pending:
                     task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        for task in self._workers:
+            task.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self._workers.clear()
         try:
             await self._root._notify(Stopping())
         finally:

@@ -14,7 +14,7 @@ from examples.app.main import SEED
 from examples.app.postgres import create_app
 from examples.app.tasks.domain import Status
 from examples.app.tasks.sql import metadata, tasks
-from mounted import App, Inject
+from mounted import App, CallFinished, Inject, Plugin, hook
 from mounted.sqlalchemy import Database, SQLAlchemyUnitOfWork
 
 ALICE = {"Authorization": "Bearer demo-alice"}
@@ -182,8 +182,18 @@ async def test_notes_rest_with_jwt_and_owner_isolation(database):
         )
         return {"Authorization": f"Bearer {value}"}
 
+    completed = asyncio.Queue()
+
+    class Observer(Plugin):
+        @hook(CallFinished)
+        def done(self, event):
+            if event.name == "notes.activity" and event.succeeded:
+                completed.put_nowait(event)
+
     bob = credentials("bob", ["editor"])
-    async with notes_app(plugin, auth).test(headers=credentials("alice")) as client:
+    async with notes_app(plugin, auth, plugins=[Observer()]).test(
+        headers=credentials("alice")
+    ) as client:
         body = {"title": "first", "text": "a"}
         created = await client.post("/notes", json=body)
         assert created.status_code == 201 and "owner" not in created.json()
@@ -211,3 +221,8 @@ async def test_notes_rest_with_jwt_and_owner_isolation(database):
             await client.delete(path, headers=credentials("alice", ["editor"]))
         ).status_code == 204
         assert (await client.get(path)).status_code == 404
+        async with asyncio.timeout(12):
+            for _ in range(7):
+                await completed.get()
+        assert (await client.get("/activity")).json() == {"created": 4, "updated": 2, "deleted": 1}
+        assert (await client.get("/activity", headers=bob)).json() == {}

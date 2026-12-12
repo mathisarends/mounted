@@ -256,7 +256,11 @@ def build(
 
     order = _validate(nodes, providers, handlers)
     declared = tuple(node for node in nodes if isinstance(node.declaration, Plugin))
-    return Plan(order, MappingProxyType(providers), tuple(handlers), declared)
+    plan = Plan(order, MappingProxyType(providers), tuple(handlers), declared)
+    for node in declared:
+        if validate := getattr(node.declaration, "validate_plan", None):
+            validate(plan)
+    return plan
 
 
 def _validate(

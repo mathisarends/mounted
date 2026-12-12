@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mounted import App, Plugin, http, needs
 from mounted.auth import JWT, Principal, role
 from mounted.events import Events, Realtime, Subscription
+from mounted.jobs import Jobs, Outbox
 from mounted.queries import Limit, Offset, Page, paginate
 from mounted.sqlalchemy import Database
 
+from .activity import Activity
 from .changes import Changed, LiveNotes, changes
 
 metadata = MetaData()
@@ -51,6 +53,7 @@ class Notes(Plugin, scope="call"):
     user = needs(Principal)
     session = needs(AsyncSession)
     events = needs(Events)
+    queue = needs(Outbox)
 
     def owned(self, note_id: UUID):
         return (notes.c.owner == self.user.subject) & (notes.c.id == note_id)
@@ -62,6 +65,9 @@ class Notes(Plugin, scope="call"):
         note = Note.model_validate(row)
         if action:
             self.events.record(Changed(note.id, self.user.subject, action))
+            await self.queue.enqueue(
+                "notes.activity", event_id=uuid4(), owner=self.user.subject, action=action
+            )
         return note
 
     @http.get("/notes", permissions=["notes:read"])
@@ -138,6 +144,8 @@ def create_app(database: Database, auth: JWT, *, docs=True, plugins=()) -> App:
             database,
             auth,
             Notes(),
+            Jobs(poll_interval=0.25),
+            Activity(),
             Realtime(),
             LiveNotes(),
             Subscription("/ws/notes", changes, permission="notes:read", verify=auth.verify),
