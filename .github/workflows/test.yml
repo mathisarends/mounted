@@ -34,6 +34,9 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/checkout@v4
         with:
           repository: mathisarends/harnessed
@@ -44,4 +47,5 @@ jobs:
       - run: uv run pytest
         env:
           HARNESSED_SOURCE: .upstream
+          MOUNTED_TEST_TYPESCRIPT: "1"
           MOUNTED_TEST_DATABASE_URL: postgresql+asyncpg://postgres:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/mounted_test
