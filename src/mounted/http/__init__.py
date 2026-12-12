@@ -38,6 +38,18 @@ class Bearer(Context):
     bearer_format: str | None = None
 
 
+@dataclass(frozen=True)
+class CookieAuth(Context):
+    name: str
+    verify: Callable
+    error: Error
+
+
+def cookie_auth(key: type, name: str, verify: Callable, *, error: Error) -> CookieAuth:
+    """Verify one named cookie before binding any public arguments."""
+    return CookieAuth(key, name, verify, error)
+
+
 def bearer(
     key: type, verify: Callable, *, error: Error, bearer_format: str | None = None
 ) -> Bearer:
@@ -56,6 +68,11 @@ class Route:
     description: str | None = None
     tags: tuple[str, ...] = ()
     access: Access = Access()
+    media_type: str | None = None
+    response_headers: tuple[str, ...] = ()
+    include_in_schema: bool = True
+    strict_query: bool = True
+    max_upload_bytes: int = 8 * 1024 * 1024
 
     @property
     def needs(self):
@@ -73,6 +90,11 @@ class Cookie:
 
 
 @dataclass(frozen=True)
+class Query:
+    """Bind repeated query keys to a collection of scalars."""
+
+
+@dataclass(frozen=True)
 class Upload:
     filename: str
     content_type: str | None
@@ -83,6 +105,7 @@ class Upload:
 class Reply[T]:
     body: T
     headers: Mapping[str, str] = field(default_factory=dict)
+    cookies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +145,11 @@ class Routes:
         tags: Iterable[str] = (),
         permissions: Iterable[str] = (),
         policies: Iterable[Policy] = (),
+        media_type: str | None = None,
+        response_headers: Iterable[str] = (),
+        include_in_schema: bool = True,
+        strict_query: bool = True,
+        max_upload_bytes: int = 8 * 1024 * 1024,
     ):
         return self._declare(
             Route(
@@ -134,6 +162,11 @@ class Routes:
                 description,
                 tuple(tags),
                 Access.from_options(permissions, policies),
+                media_type,
+                tuple(response_headers),
+                include_in_schema,
+                strict_query,
+                max_upload_bytes,
             )
         )
 

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from . import Call, Plugin, Scope, Service
@@ -48,7 +49,7 @@ class Database(Plugin):
     Pass engine options through to SQLAlchemy's create_async_engine.
     """
 
-    def __init__(self, url: str | Callable[[], str], **engine_options):
+    def __init__(self, url: str | URL | Callable[[], str | URL], **engine_options):
         def pool() -> _Pool:
             resolved = url() if callable(url) else url
             return _Pool(create_async_engine(resolved, **engine_options))

@@ -6,17 +6,32 @@ from dataclasses import dataclass
 from typing import Annotated, get_args, get_origin
 
 from pydantic import TypeAdapter
+from starlette.requests import Request
 
 from ..boundary import validate_result
 from ..declarations import Context
 from ..graph import BuildError, Handler
 from ..runtime import Runtime
-from . import Bearer, Cookie, Error, EventStream, Header, Reply, Route, Stream, Upload
+from . import (
+    Bearer,
+    Cookie,
+    CookieAuth,
+    Error,
+    EventStream,
+    Header,
+    Query,
+    Reply,
+    Route,
+    Stream,
+    Upload,
+)
 
 INVALID = Error(None, 422, "invalid_input")
 FORBIDDEN = Error(None, 403, "forbidden")
 INTERNAL = Error(None, 500, "internal_error")
 TEMPLATE = re.compile(r"{([a-zA-Z_]\w*)}")
+REDIRECTS = {301, 302, 303, 307, 308}
+EMPTY = REDIRECTS | {204, 205}
 
 
 @dataclass(frozen=True)
@@ -25,6 +40,7 @@ class Input:
     source: str
     codec: TypeAdapter
     name: str
+    repeated: bool = False
 
     @property
     def required(self):
@@ -35,14 +51,15 @@ class Input:
 class Contract:
     handler: Handler
     inputs: tuple[Input, ...]
-    auth: Bearer | None
+    auth: Bearer | CookieAuth | None
+    request: bool
     result: type
     output: TypeAdapter
     errors: tuple[Error, ...]
 
     @property
     def empty(self):
-        return self.handler.recipe.status in (204, 205) or self.handler.recipe.method == "HEAD"
+        return self.handler.recipe.status in EMPTY or self.handler.recipe.method == "HEAD"
 
     @property
     def binary(self):
@@ -50,6 +67,8 @@ class Contract:
 
     @property
     def media_type(self):
+        if self.handler.recipe.media_type:
+            return self.handler.recipe.media_type
         if self.result is EventStream:
             return "text/event-stream"
         return "application/octet-stream" if self.binary else "application/json"
@@ -99,10 +118,24 @@ def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
         name = param.name
         markers = []
         if get_origin(param.annotation) is Annotated:
-            markers = [m for m in get_args(param.annotation)[1:] if isinstance(m, Header | Cookie)]
+            markers = [
+                m for m in get_args(param.annotation)[1:] if isinstance(m, Header | Cookie | Query)
+            ]
         codec = TypeAdapter(param.annotation)
-        body = _structured(codec.json_schema())
-        if markers:
+        schema = codec.json_schema()
+        body = _structured(schema)
+        repeated = len(markers) == 1 and isinstance(markers[0], Query)
+        if repeated:
+            if (
+                name in names
+                or schema.get("type") != "array"
+                or _structured(schema.get("items", {}), schema.get("$defs", {}))
+            ):
+                raise handler.error(
+                    "input", f"Invalid repeated query {name}", "Use a collection of scalar values"
+                )
+            source = "query"
+        elif markers:
             if len(markers) != 1 or name in names or body:
                 raise handler.error(
                     "input", f"Ambiguous input {name}", "Use a single scalar header or cookie"
@@ -135,7 +168,7 @@ def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
         if key in seen:
             raise handler.error("input", f"Duplicate {source} {name}", "Use distinct input names")
         seen.add(key)
-        inputs.append(Input(param, source, codec, name))
+        inputs.append(Input(param, source, codec, name, repeated))
     if sum(item.source in ("body", "file") for item in inputs) > 1:
         raise handler.error(
             "body", "Ambiguous JSON body", "Provide one structured argument or one file"
@@ -143,15 +176,23 @@ def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
     return tuple(inputs)
 
 
-def _auth(runtime: Runtime, handler: Handler) -> Bearer | None:
+def _auth(runtime: Runtime, handler: Handler) -> Bearer | CookieAuth | None:
     contexts = [
-        n.declaration for n in runtime.requirements[handler] if isinstance(n.declaration, Context)
+        n.declaration
+        for n in runtime.requirements[handler]
+        if isinstance(n.declaration, Context) and n.declaration.key is not Request
     ]
     if not contexts:
         return None
-    if len(contexts) != 1 or not isinstance(contexts[0], Bearer) or contexts[0].error.status != 401:
+    if (
+        len(contexts) != 1
+        or not isinstance(contexts[0], Bearer | CookieAuth)
+        or contexts[0].error.status != 401
+    ):
         raise handler.error(
-            "auth", "Unsupported HTTP context", "Declare one http.bearer with a 401 error"
+            "auth",
+            "Unsupported HTTP context",
+            "Declare one bearer or cookie verifier with a 401 error",
         )
     return contexts[0]
 
@@ -164,10 +205,14 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
     contracts = []
     for handler in runtime.plan.handlers_for(Route):
         route = handler.recipe
+        if type(route.max_upload_bytes) is not int or route.max_upload_bytes <= 0:
+            raise handler.error("upload", "Invalid upload limit", "Use a positive number of bytes")
         if route.method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
             raise handler.error("method", "Unsupported HTTP method", "Use a supported REST method")
-        if type(route.status) is not int or not 200 <= route.status < 300:
-            raise handler.error("status", "Invalid success status", "Use a 2xx status")
+        if type(route.status) is not int or not (
+            200 <= route.status < 300 or route.status in REDIRECTS
+        ):
+            raise handler.error("status", "Invalid success status", "Use a 2xx status or redirect")
         key = (route.method, TEMPLATE.sub("{}", route.path))
         if key in paths:
             raise handler.error(
@@ -176,6 +221,10 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
         paths.add(key)
         auth = _auth(runtime, handler)
         route.access.validate(handler, auth.key if auth else None)
+        request = any(
+            isinstance(n.declaration, Context) and n.declaration.key is Request
+            for n in runtime.requirements[handler]
+        )
         errors = (
             *((auth.error,) if auth else ()),
             *((FORBIDDEN,) if route.access.needs else ()),
@@ -203,9 +252,16 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
             result = handler.signature.return_annotation
             if get_origin(result) is Reply:
                 (result,) = get_args(result)
-            if route.status in (204, 205) and result is not type(None):
+            if route.status in EMPTY and result is not type(None):
                 raise handler.error(
                     "result", "This status has no body", "Annotate the result as None"
+                )
+            if route.media_type is not None and (
+                result not in (bytes, Stream)
+                or not re.fullmatch(r"[\w.+-]+/[\w.+-]+", route.media_type)
+            ):
+                raise handler.error(
+                    "result", "Invalid media type", "Set a media type only for bytes or streams"
                 )
             if result in (Stream, EventStream) and route.method == "HEAD":
                 raise handler.error("result", "HEAD cannot stream", "Return None")
@@ -220,6 +276,6 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
                 "schema", "Invalid boundary type", "Use JSON-compatible annotations"
             ) from exc
         contracts.append(
-            Contract(handler, inputs, auth, result, output, tuple(dict.fromkeys(errors)))
+            Contract(handler, inputs, auth, request, result, output, tuple(dict.fromkeys(errors)))
         )
     return tuple(contracts)

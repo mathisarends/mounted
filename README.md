@@ -78,11 +78,37 @@ Alternatively pass `middleware=[http.middleware(MyMiddleware, ...)]` to
 and load their UI assets from a CDN. Set `docs=False` to disable both UIs.
 
 Use one `http.Upload` parameter for a multipart file named after the parameter
-(up to 8 MiB, buffered). Configure ingress limits for the whole request.
+(8 MiB by default, buffered). Set `max_upload_bytes` on a route to change the limit. Configure ingress limits for the whole request.
 Return `bytes` for binary content or `http.Stream(chunks)` for an async
 iterable of bytes. Streaming begins **after** the call closes. The iterator
 must own any resources it needs. A stream failure cannot roll back a commit
 or change the status after the headers have been sent.
+
+### Browser sessions and files
+
+Use `http.cookie_auth(Actor, "session", verify, error=login_required)` in place
+of a bearer declaration for a browser session. The verifier takes the cookie
+value and returns an actor or raises the declared exception. Verification
+precedes input binding. The same cookie name is published in OpenAPI. Keep
+the application's CSRF and WebSocket origin checks in place.
+
+Return `http.Reply(None, {"Location": url}, cookies=(cookie_a, cookie_b))`
+from a route declared with `status=307` and return type `http.Reply[None]`.
+Each cookie string becomes a separate Set-Cookie field. A redirect needs a
+Location. OAuth callbacks can opt out of the public schema with
+`include_in_schema=False` and allow extra provider parameters with
+`strict_query=False`. Register `Context(Request)` and inject `Inject[Request]`
+for direct access to a Starlette request.
+
+```python
+@app.get("/deck", media_type="application/pdf", response_headers=["Content-Disposition"])
+async def deck(pages: Annotated[list[int], http.Query()]) -> http.Reply[bytes]:
+    return http.Reply(await render_pages(pages), {"Content-Disposition": "attachment"})
+```
+
+Here `pages=1&pages=2` binds two integers. The generated SDKs encode repeated
+parameters and return binary content as bytes or ArrayBuffer. They omit
+redirect-only routes, which clients open through browser navigation.
 
 ## Run the tasks example
 

@@ -90,7 +90,7 @@ def _operation(name, method, path, op, ts):
         result = _type(content["application/json"]["schema"], ts)
     elif "text/event-stream" in content:
         mode, result = "events", ("ReadableStream<Uint8Array>" if ts else "Iterator[str]")
-    elif "application/octet-stream" in content:
+    elif any(item["schema"].get("format") == "binary" for item in content.values()):
         mode, result = "binary", ("ArrayBuffer" if ts else "bytes")
     else:
         mode, result = "empty", ("void" if ts else "None")
@@ -133,6 +133,9 @@ def generate(spec: dict, language: str) -> str:
     methods = {"_call", "_events", "_token", "_client", "baseUrl", "token", "then"}
     for path, operations in sorted(spec["paths"].items()):
         for method, operation in sorted(operations.items()):
+            # Browser navigations (e.g. OAuth entry points) have no SDK result.
+            if not any(status.startswith("2") for status in operation["responses"]):
+                continue
             name = _identifier(operation["operationId"])
             if name in methods or name.startswith("__"):
                 raise ValueError("Conflicting SDK operation names")
