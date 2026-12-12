@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from mounted.auth import JWT
 from mounted.sqlalchemy import Database
+from mounted.telemetry import Telemetry
 
 from . import create_app, metadata
 from .settings import NotesSettings
@@ -40,3 +41,4 @@ else:
         docs=settings.docs,
         plugins=[settings.service()],
     )
+    app.add_middleware(Telemetry)
