@@ -268,8 +268,17 @@ void test()
 
 
 def test_group_metadata_and_dependency_tree():
-    group = http.group(
-        "/v1/items", tags=["items"], raises=[http.error(Refused, status=409, code="refused")]
+    group = http.group("/v1", tags=["items"]).group(
+        "/items",
+        raises=[
+            http.error(
+                Refused,
+                status=409,
+                code="refused",
+                title="Unavailable",
+                type_base="https://example.test/",
+            )
+        ],
     )
 
     class A:
@@ -287,6 +296,7 @@ def test_group_metadata_and_dependency_tree():
     app = App(plugins=[Handlers(), Service(A), Service(B)])
     op = app.openapi()["paths"]["/v1/items"]["get"]
     assert op["tags"] == ["items"] and "409" in op["responses"] and op["summary"] == "List Items"
+    assert "https://example.test/refused" in str(op) and "Unavailable" in str(op)
     assert "A (shared)" in inspect_app(app, "list_items")
 
 
@@ -331,3 +341,29 @@ def downgrade(): pass
         assert client.get("/openapi.json").status_code == 200
     assert main([*args, "downgrade", "base"]) == 0
     assert main([*args, "check"]) == 1
+
+
+async def test_busy_stream_can_be_cancelled_and_disconnect_releases_next_stream():
+    exits = []
+
+    class Waiting(Plugin):
+        @feed.stream("wait")
+        async def wait(self, params: Params, actor: Inject[Actor]) -> AsyncIterator[int]:
+            try:
+                yield params.value
+                await asyncio.Event().wait()
+            finally:
+                exits.append(params.value)
+
+    app = make(Waiting(), Events(), max_pending=1)
+    async with app.runtime:
+        async with RpcTestClient(app, "/channel") as peer:
+            handle = await peer.request("feed.wait.open", {"value": 1})
+            await peer.next_notification()
+            with pytest.raises(RpcTestError, match="Busy"):
+                await peer.request("feed.double", {"value": 2})
+            await peer.request("feed.wait.cancel", handle)
+            assert exits == [1]
+            await peer.request("feed.wait.open", {"value": 2})
+            await peer.next_notification()
+        assert exits == [1, 2]

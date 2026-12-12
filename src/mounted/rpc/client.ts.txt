@@ -11,7 +11,8 @@ function failure(error: Failure) {
   return error.data?.problem ? new ProblemError(error.data.problem) : new Error(error.message)
 }
 
-export class RpcStream<T> implements AsyncIterableIterator<T>, AsyncDisposable {
+export interface RpcStream<T> extends AsyncIterableIterator<T>, AsyncDisposable {}
+class BufferedStream<T> implements RpcStream<T> {
   private items: T[] = []
   private pending: Array<(result: IteratorResult<T>) => void> = []
   private done = false
@@ -68,7 +69,7 @@ type Frame = {
   id?: number; result?: unknown; error?: Failure; method?: string
   params?: {streamId: string; payload?: unknown; complete?: boolean; error?: Failure}
 }
-type Receiver = {name: string; stream: RpcStream<unknown>}
+type Receiver = {name: string; stream: BufferedStream<unknown>}
 
 class RpcSocket {
   private sequence = 0
@@ -134,21 +135,21 @@ class RpcSocket {
     })
   }
 
-  stream<T>(name: string, params: unknown, options?: RpcOptions) {
+  stream<T>(name: string, params: unknown, options?: RpcOptions): Promise<RpcStream<T>> {
     const signal = options?.signal
     if (signal?.aborted) return Promise.reject<RpcStream<T>>(signal.reason)
     // Keep the open reply even after an abort so the server receives its stream id.
     return this.send(name+".open", params, result => {
       const {streamId} = result as {streamId:string}
       const abort = () => stream.abort(signal?.reason ?? new DOMException("Aborted","AbortError"))
-      const stream = new RpcStream<T>(
+      const stream = new BufferedStream<T>(
         () => { void this.request(name+".cancel", {streamId}).catch(() => {}) },
         () => {
           this.streams.delete(streamId)
           signal?.removeEventListener("abort", abort)
         }
       )
-      this.streams.set(streamId, {name,stream:stream as RpcStream<unknown>})
+      this.streams.set(streamId, {name,stream:stream as BufferedStream<unknown>})
       signal?.addEventListener("abort",abort,{once:true})
       if (signal?.aborted) abort()
       return stream

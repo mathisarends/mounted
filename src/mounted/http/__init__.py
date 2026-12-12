@@ -13,22 +13,32 @@ class Error:
     exception: type[Exception] | None
     status: int
     code: str
+    label: str | None = None
+    type_base: str = "urn:mounted:problem:"
 
     @property
     def title(self):
-        return self.code.replace("_", " ").capitalize()
+        return self.label or self.code.replace("_", " ").capitalize()
 
     def problem(self):
         return {
-            "type": f"urn:mounted:problem:{self.code}",
+            "type": f"{self.type_base}{self.code}",
             "title": self.title,
             "status": self.status,
             "code": self.code,
         }
 
 
-def error(exception: type[Exception], *, status: int, code: str) -> Error:
-    return Error(exception, status, code)
+def error(
+    exception: type[Exception],
+    *,
+    status: int,
+    code: str,
+    title: str | None = None,
+    type_base: str = "urn:mounted:problem:",
+) -> Error:
+    """The type URI is the supplied prefix followed by the stable code."""
+    return Error(exception, status, code, title, type_base)
 
 
 @dataclass(frozen=True)
@@ -197,6 +207,13 @@ class Group(Routes):
         self.prefix = prefix
         self.tags = tuple(tags)
         self.raises = tuple(raises)
+
+    def group(
+        self, suffix: str = "", *, tags: Iterable[str] = (), raises: Iterable[Error] = ()
+    ) -> "Group":
+        if suffix and not suffix.startswith("/"):
+            raise ValueError("Use an empty suffix or start with /")
+        return Group(self.prefix + suffix, tags=(*self.tags, *tags), raises=(*self.raises, *raises))
 
     def _declare(self, recipe):
         if recipe.path and not recipe.path.startswith("/"):

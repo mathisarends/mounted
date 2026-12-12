@@ -69,9 +69,11 @@ def _describe(plan, handler, contract):
         if access.policies:
             yield "policies   " + ", ".join(p.name for p in access.policies)
     yield "output     " + _type_name(handler.signature.return_annotation)
-    if contract:
-        errors = sorted(contract.errors, key=lambda e: e.status)
-        yield "errors     " + ", ".join(f"{e.status} {e.code}" for e in errors)
+    errors = contract.errors if contract else getattr(recipe, "raises", ())
+    if errors and all(hasattr(e, "status") for e in errors):
+        yield "errors     " + ", ".join(
+            f"{e.status} {e.code}" for e in sorted(errors, key=lambda e: e.status)
+        )
 
 
 def inspect_app(app: App, name: str | None = None) -> str:

@@ -1,6 +1,7 @@
 """Multiplexed JSON-RPC operations on one authenticated WebSocket."""
 
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -81,6 +82,8 @@ class Endpoint:
                 "rpc.params", "Invalid parameters", "Declare one typed params object"
             )
         annotation = signature.return_annotation
+        if annotation is inspect.Signature.empty:
+            raise handler.error("rpc.result", "Missing result", "Annotate the return type")
         if self.recipe.stream:
             if get_origin(annotation) is not AsyncIterator:
                 raise handler.error("rpc.stream", "Invalid stream", "Return AsyncIterator[Event]")
@@ -162,6 +165,14 @@ class Channel(Plugin):
             if context != {self.identity}:
                 raise h.error("rpc.context", "Invalid identity", "Inject the channel identity")
             for mapping in h.recipe.raises:
+                if not (
+                    400 <= mapping.status < 600 and re.fullmatch("[a-z][a-z0-9_]*", mapping.code)
+                ):
+                    raise h.error(
+                        "rpc.error",
+                        "Invalid public error",
+                        "Use a 4xx/5xx status and a snake_case code",
+                    )
                 for key in (mapping.exception, mapping.code):
                     if not mapping.exception or errors.setdefault(key, mapping) != mapping:
                         raise h.error(
@@ -303,11 +314,17 @@ class Session:
         except ValidationError:
             await self.send(id=identifier, error=failure(-32602, "invalid_params"))
             return
-        if endpoint.recipe.access.needs and not await endpoint.recipe.access.allows(
-            endpoint.handler, self.actor, {"params": validated}
-        ):
-            await self.send(id=identifier, error=failure(-32003, "forbidden"))
-            return
+        if endpoint.recipe.access.needs:
+            try:
+                allowed = await endpoint.recipe.access.allows(
+                    endpoint.handler, self.actor, {"params": validated}
+                )
+            except Exception:
+                await self.send(id=identifier, error=failure(-32603, "internal_error"))
+                return
+            if not allowed:
+                await self.send(id=identifier, error=failure(-32003, "forbidden"))
+                return
         if endpoint.recipe.stream:
             key = str(uuid4())
             await self.send(id=identifier, result={"streamId": key})
