@@ -1,7 +1,8 @@
 """Public HTTP recipes. The integration itself lives in adapter.py."""
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import AsyncIterable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from functools import partialmethod
 
 from ..declarations import Context, registration
 
@@ -46,11 +47,88 @@ class Route:
     path: str
     name: str | None = None
     raises: tuple[Error, ...] = ()
+    status: int = 200
+    summary: str | None = None
+    description: str | None = None
+    tags: tuple[str, ...] = ()
 
 
-def get(path: str, *, name: str | None = None, raises: Iterable[Error] = ()):
-    return registration(Route("GET", path, name, tuple(raises)))
+@dataclass(frozen=True)
+class Header:
+    name: str | None = None
 
 
-def post(path: str, *, name: str | None = None, raises: Iterable[Error] = ()):
-    return registration(Route("POST", path, name, tuple(raises)))
+@dataclass(frozen=True)
+class Cookie:
+    name: str | None = None
+
+
+@dataclass(frozen=True)
+class Upload:
+    filename: str
+    content_type: str | None
+    data: bytes
+
+
+@dataclass(frozen=True)
+class Reply[T]:
+    body: T
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Stream:
+    chunks: AsyncIterable[bytes]
+
+
+@dataclass(frozen=True)
+class Middleware:
+    factory: Callable
+    options: Mapping[str, object]
+
+
+def middleware(factory: Callable, **options) -> Middleware:
+    """An ASGI middleware class or factory, instantiated once per app."""
+    return Middleware(factory, options)
+
+
+class Routes:
+    def _declare(self, recipe: Route):
+        return registration(recipe)
+
+    def route(
+        self,
+        method: str,
+        path: str,
+        *,
+        name: str | None = None,
+        raises: Iterable[Error] = (),
+        status: int = 200,
+        summary: str | None = None,
+        description: str | None = None,
+        tags: Iterable[str] = (),
+    ):
+        return self._declare(
+            Route(
+                method.upper(), path, name, tuple(raises), status, summary, description, tuple(tags)
+            )
+        )
+
+    get = partialmethod(route, "GET")
+    post = partialmethod(route, "POST")
+    put = partialmethod(route, "PUT")
+    patch = partialmethod(route, "PATCH")
+    delete = partialmethod(route, "DELETE")
+    head = partialmethod(route, "HEAD")
+    options = partialmethod(route, "OPTIONS")
+
+
+_routes = Routes()
+route = _routes.route
+get = _routes.get
+post = _routes.post
+put = _routes.put
+patch = _routes.patch
+delete = _routes.delete
+head = _routes.head
+options = _routes.options

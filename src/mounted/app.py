@@ -4,16 +4,24 @@ from collections.abc import Callable, Iterable
 
 from .declarations import Context, Plugin, Service
 from .graph import BuildError, Plan, build
-from .http import Error, Route
+from .http import Middleware, Route, Routes, middleware
 from .http.adapter import HTTP
 from .runtime import Runtime
 
 
-class App:
+class App(Routes):
     def __init__(
-        self, *, plugins: Iterable[Plugin | Service | Context] = (), shutdown_timeout: float = 10
+        self,
+        *,
+        plugins: Iterable[Plugin | Service | Context] = (),
+        shutdown_timeout: float = 10,
+        title: str = "Mounted",
+        version: str = "0.1.0",
+        docs: bool = True,
+        middleware: Iterable[Middleware] = (),
     ):
-        self._plugins = (HTTP(), *plugins)
+        self._plugins = tuple(plugins)
+        self._http = HTTP(title, version, docs, tuple(middleware))
         self._timeout = shutdown_timeout
         self._functions = []
         self._frozen = False
@@ -35,17 +43,22 @@ class App:
 
         return declare
 
-    def get(self, path: str, *, name: str | None = None, raises: Iterable[Error] = ()):
-        return self._declare(Route("GET", path, name, tuple(raises)))
-
-    def post(self, path: str, *, name: str | None = None, raises: Iterable[Error] = ()):
-        return self._declare(Route("POST", path, name, tuple(raises)))
+    def add_middleware(self, factory: Callable, **options):
+        if self._frozen:
+            raise BuildError(
+                "frozen",
+                "App",
+                factory,
+                "Application already built",
+                "Register middleware before build or startup",
+            )
+        self._http.middleware += (middleware(factory, **options),)
 
     def build(self) -> Plan:
         if self._runtime is not None:
             return self._runtime.plan
         self._frozen = True
-        plan = build(self._plugins, self._functions)
+        plan = build((self._http, *self._plugins), self._functions)
         runtime = Runtime(plan, timeout=self._timeout)
         transports = {}
         for node in plan.plugins:
