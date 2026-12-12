@@ -13,6 +13,9 @@ checks the asynchronous activity count. An MCP client and a Harnessed agent
 read the same note with a separate delegated token. The model is scripted.
 No external database, model credentials or running server are needed.
 
+For a live PostgreSQL run with the TypeScript client, see the
+[local Docker walkthrough](GUIDE.md#local-deployment-and-limits).
+
 ## First route
 
 ```python

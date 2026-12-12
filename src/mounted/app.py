@@ -89,6 +89,19 @@ class App(Routes):
                         "Install one application plugin per protocol and WebSocket path",
                     )
                 transports[key] = plugin.transport(runtime)
+        dispatch = self._dispatch
+        for node in reversed(plan.plugins):
+            if wrap := getattr(node.declaration, "wrap_asgi", None):
+                if node.scope != "app":
+                    raise BuildError(
+                        "transport",
+                        node.owner,
+                        type(node.declaration),
+                        "ASGI wrapper requires app scope",
+                        "Declare an app-scoped plugin",
+                    )
+                dispatch = wrap(dispatch)
+        self._serve = dispatch
         self._transports = transports
         self._runtime = runtime
         return plan
@@ -132,6 +145,10 @@ class App(Routes):
             await self._lifespan(receive, send)
             return
         self.build()
+        await self._serve(scope, receive, send)
+
+    async def _dispatch(self, scope, receive, send):
+        protocol = scope["type"]
         if protocol == "websocket":
             protocol = (protocol, scope["path"])
             if protocol not in self._transports:

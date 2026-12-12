@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+!examples/
+!examples/**
+!deploy/
+!deploy/logging.json
+!deploy/migrate.py
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
+**/*.db

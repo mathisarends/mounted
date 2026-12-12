@@ -1,0 +1,63 @@
+x-notes: &notes
+  image: mounted-notes:local
+  build: .
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=32m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_DB: notes
+      NOTES_DB_PASSWORD: ${NOTES_DB_PASSWORD:?supply a unique random hex password}
+      POSTGRES_USER: mounted
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?supply a random hex password}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mounted", "-d", "notes"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *notes
+    environment:
+      MOUNTED_DATABASE_URL: postgresql+asyncpg://mounted:${POSTGRES_PASSWORD:?supply a random hex password}@db:5432/notes
+    command: ["python", "-m", "deploy.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *notes
+    environment:
+      MOUNTED_DATABASE_URL: postgresql+asyncpg://notes_api:${NOTES_DB_PASSWORD:?supply a unique random hex password}@db:5432/notes
+      MOUNTED_ISSUER: ${MOUNTED_ISSUER:?issuer required}
+      MOUNTED_AUDIENCE: ${MOUNTED_AUDIENCE:?audience required}
+      MOUNTED_PUBLIC_KEY_FILE: /run/secrets/public_key
+      MOUNTED_RATE_BURST: ${MOUNTED_RATE_BURST:-60}
+      MOUNTED_RATE_PER_SECOND: ${MOUNTED_RATE_PER_SECOND:-10}
+      MOUNTED_MAX_BODY: ${MOUNTED_MAX_BODY:-1048576}
+      MOUNTED_ALLOWED_HOSTS: '${MOUNTED_ALLOWED_HOSTS:-["localhost","127.0.0.1"]}'
+    secrets: [public_key]
+    ports:
+      - "127.0.0.1:${MOUNTED_PORT:-8000}:8000"
+    stop_grace_period: 35s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  data:
+secrets:
+  public_key:
+    file: ${MOUNTED_PUBLIC_KEY_FILE:?public key PEM required}
