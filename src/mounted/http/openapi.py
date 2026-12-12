@@ -92,8 +92,16 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
         if description := route.description or inspect.getdoc(c.handler.function):
             operation["description"] = description
         if c.auth:
-            components["securitySchemes"] = {"Bearer": {"type": "http", "scheme": "bearer"}}
-            operation["security"] = [{"Bearer": []}]
+            scheme = {"type": "http", "scheme": "bearer"}
+            if c.auth.bearer_format:
+                scheme["bearerFormat"] = c.auth.bearer_format
+            name = "JWT" if c.auth.bearer_format == "JWT" else "Bearer"
+            components.setdefault("securitySchemes", {})[name] = scheme
+            operation["security"] = [{name: []}]
+        if route.access.permissions:
+            operation["x-permissions"] = list(route.access.permissions)
+        if route.access.policies:
+            operation["x-policies"] = [p.name for p in route.access.policies]
         for item in c.inputs:
             if item.source == "file":
                 form = {

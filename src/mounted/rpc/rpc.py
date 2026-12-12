@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .. import registration
+from ..auth import Access, Policy
 
 
 @dataclass(frozen=True)
@@ -16,11 +17,22 @@ class Error:
 class Method:
     name: str
     raises: tuple[Error, ...]
+    access: Access = Access()
+
+    @property
+    def needs(self):
+        return self.access.needs
 
 
 def error(exception: type[Exception], *, code: str):
     return Error(exception, code)
 
 
-def method(name: str, *, raises: Iterable[Error] = ()):
-    return registration(Method(name, tuple(raises)))
+def method(
+    name: str,
+    *,
+    raises: Iterable[Error] = (),
+    permissions: Iterable[str] = (),
+    policies: Iterable[Policy] = (),
+):
+    return registration(Method(name, tuple(raises), Access.from_options(permissions, policies)))

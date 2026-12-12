@@ -146,3 +146,55 @@ async def test_postgres_concurrent_retries_and_deferred_commit_failure(database)
     async with engine.connect() as conn:
         assert await conn.scalar(text("SELECT count(*) FROM delayed")) == 0
         assert await conn.scalar(select(tasks.c.revision).where(tasks.c.id == SEED[0].id)) == 1
+
+
+async def test_notes_rest_with_jwt_and_owner_isolation(database):
+    import secrets
+    from time import time
+
+    import jwt
+
+    from examples.notes import create_app as notes_app
+    from examples.notes import metadata as notes_metadata
+    from mounted.auth import JWT
+
+    plugin, engine = database
+    async with engine.begin() as conn:
+        await conn.run_sync(notes_metadata.create_all)
+
+    key = secrets.token_bytes(32)
+    auth = JWT(key=key, issuer="demo", audience="notes", algorithm="HS256")
+
+    def credentials(subject, roles=()):
+        value = jwt.encode(
+            {
+                "iss": "demo",
+                "aud": "notes",
+                "sub": subject,
+                "exp": int(time()) + 600,
+                "roles": list(roles),
+                "scope": "notes:read notes:write notes:delete",
+            },
+            key,
+            algorithm="HS256",
+        )
+        return {"Authorization": f"Bearer {value}"}
+
+    bob = credentials("bob", ["editor"])
+    async with notes_app(plugin, auth).test(headers=credentials("alice")) as client:
+        body = {"title": "first", "text": "a"}
+        created = await client.post("/notes", json=body)
+        assert created.status_code == 201 and "owner" not in created.json()
+        path = created.headers["location"]
+        assert (await client.get("/notes")).json() == [created.json()]
+        assert (await client.get("/notes", headers=bob)).json() == []
+        assert (await client.put(path, headers=bob, json=body)).status_code == 404
+        assert (await client.delete(path, headers=bob)).status_code == 404
+        assert (await client.patch(path, json={"owner": "bob", "text": "b"})).status_code == 422
+        assert (await client.patch(path, json={"text": "b"})).json()["text"] == "b"
+        assert (await client.put(path, json=body)).json() == created.json()
+        assert (await client.delete(path)).status_code == 403
+        assert (
+            await client.delete(path, headers=credentials("alice", ["editor"]))
+        ).status_code == 204
+        assert (await client.get(path)).status_code == 404
