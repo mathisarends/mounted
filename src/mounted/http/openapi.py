@@ -1,6 +1,8 @@
 """Generate one OpenAPI document from the same contracts used by live requests."""
 
+import inspect
 from collections import defaultdict
+from http import HTTPStatus
 
 from pydantic import TypeAdapter
 
@@ -57,10 +59,12 @@ def _problems(errors):
         )
 
 
-def document(contracts: tuple[Contract, ...]) -> dict:
+def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> dict:
     adapters = []
     for c in contracts:
         for item in c.inputs:
+            if item.source == "file":
+                continue
             adapters.append((item.codec, "validation", item.codec))
         adapters.append((c.output, "serialization", c.output))
     schemas, definitions = TypeAdapter.json_schemas(
@@ -70,18 +74,40 @@ def document(contracts: tuple[Contract, ...]) -> dict:
     paths = {}
     for c in contracts:
         route = c.handler.recipe
-        responses = {
-            "200": {
-                "description": "Success",
-                "content": {"application/json": {"schema": schemas[c.output, "serialization"]}},
-            },
-            **dict(_problems(c.errors)),
-        }
+        try:
+            success = {"description": HTTPStatus(route.status).phrase}
+        except ValueError:
+            success = {"description": "Success"}
+        binary = {"type": "string", "format": "binary"}
+        if not c.empty:
+            media = "application/octet-stream" if c.binary else "application/json"
+            schema = binary if c.binary else schemas[c.output, "serialization"]
+            success["content"] = {media: {"schema": schema}}
+        responses = {str(route.status): success, **dict(_problems(c.errors))}
         operation = {"operationId": c.handler.name, "responses": responses}
+        if route.tags:
+            operation["tags"] = list(route.tags)
+        if route.summary:
+            operation["summary"] = route.summary
+        if description := route.description or inspect.getdoc(c.handler.function):
+            operation["description"] = description
         if c.auth:
             components["securitySchemes"] = {"Bearer": {"type": "http", "scheme": "bearer"}}
             operation["security"] = [{"Bearer": []}]
         for item in c.inputs:
+            if item.source == "file":
+                form = {
+                    "type": "object",
+                    "properties": {item.name: binary},
+                    "additionalProperties": False,
+                }
+                if item.required:
+                    form["required"] = [item.name]
+                operation["requestBody"] = {
+                    "required": item.required,
+                    "content": {"multipart/form-data": {"schema": form}},
+                }
+                continue
             schema = dict(schemas[item.codec, "validation"])
             if not item.required:
                 schema["default"] = item.codec.dump_python(item.parameter.default, mode="json")
@@ -94,7 +120,7 @@ def document(contracts: tuple[Contract, ...]) -> dict:
             else:
                 operation.setdefault("parameters", []).append(
                     {
-                        "name": item.parameter.name,
+                        "name": item.name,
                         "in": item.source,
                         "required": item.required,
                         "schema": schema,
@@ -103,7 +129,7 @@ def document(contracts: tuple[Contract, ...]) -> dict:
         paths.setdefault(route.path, {})[route.method.lower()] = operation
     return {
         "openapi": "3.1.0",
-        "info": {"title": "Mounted", "version": "0.1.0"},
+        "info": {"title": title, "version": version},
         "paths": paths,
         "components": components,
     }

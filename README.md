@@ -32,6 +32,45 @@ Declare `http.bearer(Actor, verify, error=login_required)` in a plugin's
 The verifier receives the token and either returns an actor or raises the
 declared 401 exception. Other handlers remain public.
 
+## REST and middleware
+
+Both `app` and `http` expose GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS
+decorators. GET also handles HEAD unless overridden. OPTIONS advertises
+allowed methods unless handled explicitly. Use `status=201` for creation
+and `status=204` with a `None` result for deletion.
+
+```python
+from typing import Annotated
+from mounted import App, http
+from starlette.middleware.cors import CORSMiddleware
+
+app = App(title="Notes", version="1.0")
+app.add_middleware(
+    CORSMiddleware, allow_origins=["https://client.example"], allow_methods=["GET", "POST"]
+)
+
+
+@app.post("/notes", status=201, tags=["Notes"], summary="Create a note")
+def create(
+    note: dict[str, str],
+    revision: Annotated[int, http.Header("X-Revision")],
+    lang: Annotated[str, http.Cookie("language")] = "en",
+) -> http.Reply[dict[str, str]]:
+    return http.Reply(note, {"Location": f"/notes/{revision}"})
+```
+
+ASGI middleware wraps HTTP in registration order, outermost first.
+Alternatively pass `middleware=[http.middleware(MyMiddleware, ...)]` to
+`App`. Swagger UI at `/docs` and ReDoc at `/redoc` use the exported document
+and load their UI assets from a CDN. Set `docs=False` to disable both UIs.
+
+Use one `http.Upload` parameter for a multipart file named after the parameter
+(up to 8 MiB, buffered). Configure ingress limits for the whole request.
+Return `bytes` for binary content or `http.Stream(chunks)` for an async
+iterable of bytes. Streaming begins **after** the call closes. The iterator
+must own any resources it needs. A stream failure cannot roll back a commit
+or change the status after the headers have been sent.
+
 ## Run the tasks example
 
 From the repository root, use Python 3.12+ and uv.

@@ -3,7 +3,7 @@
 import inspect
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, get_args, get_origin
 
 from pydantic import TypeAdapter
 
@@ -11,7 +11,7 @@ from ..boundary import validate_result
 from ..declarations import Context
 from ..graph import BuildError, Handler
 from ..runtime import Runtime
-from . import Bearer, Error, Route
+from . import Bearer, Cookie, Error, Header, Reply, Route, Stream, Upload
 
 INVALID = Error(None, 422, "invalid_input")
 INTERNAL = Error(None, 500, "internal_error")
@@ -23,6 +23,7 @@ class Input:
     parameter: inspect.Parameter
     source: str
     codec: TypeAdapter
+    name: str
 
     @property
     def required(self):
@@ -34,12 +35,32 @@ class Contract:
     handler: Handler
     inputs: tuple[Input, ...]
     auth: Bearer | None
+    result: type
     output: TypeAdapter
     errors: tuple[Error, ...]
 
-    def render(self, value: Any) -> bytes:
-        validated = validate_result(self.output, self.handler.signature.return_annotation, value)
-        return self.output.dump_json(validated, by_alias=True, warnings="error")
+    @property
+    def empty(self):
+        return self.handler.recipe.status in (204, 205) or self.handler.recipe.method == "HEAD"
+
+    @property
+    def binary(self):
+        return self.result in (bytes, Stream)
+
+    def render(self, value):
+        headers = {}
+        if get_origin(self.handler.signature.return_annotation) is Reply:
+            if not isinstance(value, Reply):
+                raise TypeError("Expected http.Reply")
+            headers, value = value.headers, value.body
+        if self.result is Stream:
+            if not isinstance(value, Stream) or not hasattr(value.chunks, "__aiter__"):
+                raise TypeError("Expected an asynchronous byte stream")
+            return value, headers
+        validated = validate_result(self.output, self.result, value)
+        if self.result is bytes:
+            return validated, headers
+        return self.output.dump_json(validated, by_alias=True, warnings="error"), headers
 
 
 def _structured(schema: dict, definitions: dict | None = None) -> bool:
@@ -66,23 +87,51 @@ def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
             "Declare a typed public parameter for each placeholder",
         )
     inputs = []
+    seen = set()
     for param in handler.signature.parameters.values():
+        name = param.name
+        markers = []
+        if get_origin(param.annotation) is Annotated:
+            markers = [m for m in get_args(param.annotation)[1:] if isinstance(m, Header | Cookie)]
         codec = TypeAdapter(param.annotation)
         body = _structured(codec.json_schema())
-        if param.name in names:
+        if markers:
+            if len(markers) != 1 or name in names or body:
+                raise handler.error(
+                    "input", f"Ambiguous input {name}", "Use a single scalar header or cookie"
+                )
+            marker = markers[0]
+            source = "header" if isinstance(marker, Header) else "cookie"
+            name = marker.name or (name.replace("_", "-") if source == "header" else name)
+            if source == "header" and name.lower() in (
+                "authorization",
+                "accept",
+                "content-type",
+                "cookie",
+            ):
+                raise handler.error(
+                    "input",
+                    f"Reserved header {name}",
+                    "Declare authentication or cookies separately",
+                )
+        elif param.name in names:
             if body or param.default is not param.empty:
                 raise handler.error(
                     "path", f"Invalid path input {param.name}", "Use a required scalar"
                 )
             source = "path"
         elif body:
-            source = "body"
+            source = "file" if param.annotation is Upload else "body"
         else:
             source = "query"
-        inputs.append(Input(param, source, codec))
-    if sum(item.source == "body" for item in inputs) > 1:
+        key = (source, name.lower() if source == "header" else name)
+        if key in seen:
+            raise handler.error("input", f"Duplicate {source} {name}", "Use distinct input names")
+        seen.add(key)
+        inputs.append(Input(param, source, codec, name))
+    if sum(item.source in ("body", "file") for item in inputs) > 1:
         raise handler.error(
-            "body", "Ambiguous JSON body", "Group fields into one structured argument"
+            "body", "Ambiguous JSON body", "Provide one structured argument or one file"
         )
     return tuple(inputs)
 
@@ -100,12 +149,18 @@ def _auth(runtime: Runtime, handler: Handler) -> Bearer | None:
     return contexts[0]
 
 
-def compile_routes(runtime: Runtime) -> tuple[Contract, ...]:
+def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ...]:
     paths = {("GET", "/openapi.json")}
+    if docs:
+        paths.update({("GET", "/docs"), ("GET", "/redoc"), ("GET", "/docs/oauth2-redirect")})
     codes, exceptions = {}, {}
     contracts = []
     for handler in runtime.plan.handlers_for(Route):
         route = handler.recipe
+        if route.method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
+            raise handler.error("method", "Unsupported HTTP method", "Use a supported REST method")
+        if type(route.status) is not int or not 200 <= route.status < 300:
+            raise handler.error("status", "Invalid success status", "Use a 2xx status")
         key = (route.method, TEMPLATE.sub("{}", route.path))
         if key in paths:
             raise handler.error(
@@ -131,7 +186,16 @@ def compile_routes(runtime: Runtime) -> tuple[Contract, ...]:
             raise handler.error("result", "Missing response schema", "Annotate the return type")
         try:
             inputs = _inputs(handler, route.path)
-            output = TypeAdapter(handler.signature.return_annotation)
+            result = handler.signature.return_annotation
+            if get_origin(result) is Reply:
+                (result,) = get_args(result)
+            if route.status in (204, 205) and result is not type(None):
+                raise handler.error(
+                    "result", "This status has no body", "Annotate the result as None"
+                )
+            if result is Stream and route.method == "HEAD":
+                raise handler.error("result", "HEAD cannot stream", "Return None")
+            output = TypeAdapter(bytes if result is Stream else result)
             output.json_schema(mode="serialization")
         except BuildError:
             raise
@@ -139,5 +203,7 @@ def compile_routes(runtime: Runtime) -> tuple[Contract, ...]:
             raise handler.error(
                 "schema", "Invalid boundary type", "Use JSON-compatible annotations"
             ) from exc
-        contracts.append(Contract(handler, inputs, auth, output, tuple(dict.fromkeys(errors))))
+        contracts.append(
+            Contract(handler, inputs, auth, result, output, tuple(dict.fromkeys(errors)))
+        )
     return tuple(contracts)
