@@ -122,6 +122,10 @@ uv run mounted export examples.app.main:app
 uv run mounted dev examples.app.main:app
 ```
 
+uvicorn announces a shutdown to the app only after open connections have ended.
+`mounted dev` therefore cancels remaining streams after the app's `shutdown_timeout`.
+Set `--timeout-graceful-shutdown` when you run uvicorn yourself.
+
 In another terminal, try a public route and an authenticated write.
 
 ```sh

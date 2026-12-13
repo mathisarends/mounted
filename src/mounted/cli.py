@@ -4,6 +4,7 @@ import argparse
 import importlib
 import io
 import json
+import math
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -116,7 +117,14 @@ def main(argv=None) -> int:
         elif args.command == "dev":
             import uvicorn
 
-            uvicorn.run(app, host=args.host, port=args.port, lifespan="on")
+            uvicorn.run(
+                app,
+                host=args.host,
+                port=args.port,
+                lifespan="on",
+                # Open streams and sockets would otherwise block the shutdown forever.
+                timeout_graceful_shutdown=math.ceil(app.shutdown_timeout),
+            )
         elif args.command == "sdk" and args.output:
             args.output.write_text(result, encoding="utf-8", newline="\n")
         else:

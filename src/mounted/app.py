@@ -26,7 +26,7 @@ class App(Routes):
     ):
         self._plugins = tuple(plugins)
         self._http = HTTP(title, version, docs, tuple(middleware))
-        self._timeout = shutdown_timeout
+        self.shutdown_timeout = shutdown_timeout
         self._functions = []
         self._frozen = False
         self._runtime: Runtime | None = None
@@ -63,7 +63,7 @@ class App(Routes):
             return self._runtime.plan
         self._frozen = True
         plan = build((self._http, *self._plugins), self._functions)
-        runtime = Runtime(plan, timeout=self._timeout)
+        runtime = Runtime(plan, timeout=self.shutdown_timeout)
         transports = {}
         for node in plan.plugins:
             plugin = node.declaration

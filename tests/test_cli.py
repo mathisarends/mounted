@@ -78,4 +78,5 @@ def test_dev_loads_the_frozen_application(monkeypatch):
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append((app, kwargs)))
     assert main(["dev", TARGET, "--port", "9090"]) == 0
-    assert calls == [(app, {"host": "127.0.0.1", "port": 9090, "lifespan": "on"})]
+    options = {"host": "127.0.0.1", "port": 9090, "lifespan": "on"}
+    assert calls == [(app, {**options, "timeout_graceful_shutdown": 10})]
