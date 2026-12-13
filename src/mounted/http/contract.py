@@ -17,7 +17,6 @@ from . import (
     Cookie,
     CookieAuth,
     Error,
-    EventStream,
     Header,
     Query,
     Reply,
@@ -69,8 +68,6 @@ class Contract:
     def media_type(self):
         if self.handler.recipe.media_type:
             return self.handler.recipe.media_type
-        if self.result is EventStream:
-            return "text/event-stream"
         return "application/octet-stream" if self.binary else "application/json"
 
     def render(self, value):
@@ -79,8 +76,8 @@ class Contract:
             if not isinstance(value, Reply):
                 raise TypeError("Expected http.Reply")
             headers, value = value.headers, value.body
-        if self.result in (Stream, EventStream):
-            if not isinstance(value, self.result) or not hasattr(value.chunks, "__aiter__"):
+        if self.result is Stream:
+            if not isinstance(value, Stream) or not hasattr(value.chunks, "__aiter__"):
                 raise TypeError("Expected an asynchronous byte stream")
             return value, headers
         validated = validate_result(self.output, self.result, value)
@@ -287,11 +284,9 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
                 raise handler.error(
                     "result", "Invalid media type", "Set a media type only for bytes or streams"
                 )
-            if result in (Stream, EventStream) and route.method == "HEAD":
+            if result is Stream and route.method == "HEAD":
                 raise handler.error("result", "HEAD cannot stream", "Return None")
-            output = TypeAdapter(
-                bytes if result is Stream else str if result is EventStream else result
-            )
+            output = TypeAdapter(bytes if result is Stream else result)
             output.json_schema(mode="serialization")
         except BuildError:
             raise

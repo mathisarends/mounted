@@ -1,24 +1,27 @@
 """Committed domain events with bounded, owner-filtered live subscriptions."""
 
 import asyncio
-import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from pydantic_core import to_json
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import Call, Plugin, Service, http, needs
+from . import Call, Plugin, Service, needs
 from .auth import LoginRequired, Principal
 from .boundary import bearer_token
 from .ownership import resolve
+from .sse import Reconnect
+
+_IDLE = object()
 
 
 @dataclass(frozen=True)
-class Feed[T]:
+class Feed[T, P]:
     event: type[T]
     owner: Callable[[T], str]
-    public: Callable[[T], dict]
+    public: Callable[[T], P]
 
 
 class EventBus:
@@ -45,23 +48,14 @@ class EventBus:
                     queue.get_nowait()
                 queue.put_nowait(None)
             else:
-                queue.put_nowait(json.dumps(feed.public(event), allow_nan=False))
+                queue.put_nowait(feed.public(event))
 
-    def stream(self, feed: Feed, subject: str) -> http.EventStream:
-        async def frames():
-            with self.subscribe(feed, subject) as queue:
-                yield b": connected\n\n"
-                while True:
-                    try:
-                        message = await asyncio.wait_for(queue.get(), 15)
-                    except TimeoutError:
-                        yield b": keepalive\n\n"
-                        continue
-                    if message is None:
-                        return
-                    yield f"data: {message}\n\n".encode()
-
-        return http.EventStream(frames())
+    async def listen[T, P](self, feed: Feed[T, P], subject: str) -> AsyncIterator[P]:
+        """Yield public payloads. A lagging subscriber has to reconnect and resynchronize."""
+        with self.subscribe(feed, subject) as queue:
+            while (message := await queue.get()) is not None:
+                yield message
+        raise Reconnect
 
 
 class Events:
@@ -136,15 +130,16 @@ class Subscription(Plugin):
                         try:
                             message = await asyncio.wait_for(queue.get(), 15)
                         except TimeoutError:
-                            message = ""
+                            message = _IDLE
                         if await self._identity(token) != user:
                             await socket.close(code=1008)
                             return
                         if message is None:
                             await socket.close(code=1013)
                             return
-                        if message:
-                            await socket.send_text(message)
+                        if message is not _IDLE:
+                            text = to_json(message, inf_nan_mode="null").decode()
+                            await socket.send_text(text)
                 finally:
                     watcher.cancel()
         except* WebSocketDisconnect:

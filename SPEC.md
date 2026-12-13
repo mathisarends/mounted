@@ -419,7 +419,7 @@ Permission to read a task over HTTP grants no implicit MCP tool access.
 | --- | --- | --- | --- |
 | HTTP | `@http.get(...)` | Request credentials | First implementation |
 | WebSocket RPC | `@rpc.method("tasks.get")` | Connection identity checked for each call | Next transport |
-| SSE | `@sse.stream("/tasks/events")` | Authenticated subscription | Later |
+| SSE | `@sse.stream("/tasks/events")` | Request credentials rechecked while open | Optional plugin |
 | MCP | `@mcp.tool("get_task")` | Tool caller's authorized identity | Later |
 | Harnessed | `@tool` on an agent plugin | Agent session's delegated authority | Optional integration |
 

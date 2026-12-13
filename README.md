@@ -249,6 +249,57 @@ Each invocation opens its own call scope and transaction. A disconnect
 cancels work in progress. Clients with no support for handshake headers
 would need a different authentication flow.
 
+## Server-sent events
+
+Push typed updates to a browser over plain HTTP. `SSE()` is an optional plugin.
+
+```python
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Annotated
+
+from mounted import App, http, sse
+
+
+@dataclass(frozen=True)
+class Progress:
+    percent: int
+
+
+app = App(plugins=[sse.SSE()])
+
+
+@sse.stream("/jobs/{job}/progress", group=app)
+async def progress(
+    job: str, last: Annotated[int, http.Header("Last-Event-ID")] = 0
+) -> AsyncIterator[sse.Event[Progress]]:
+    for percent in range(last + 1, 101):
+        yield sse.Event(Progress(percent), id=str(percent))
+```
+
+Return `AsyncIterator[T]` for plain payloads or `AsyncIterator[sse.Event[T]]` to
+add an `id`, `name` or `retry`. Inputs, authentication, permissions, `raises` and
+OpenAPI work as on any HTTP route. Pass an `http.group` or the app itself as
+`group`. Plugin methods work without it. `method="POST"` accepts a body. A browser
+sends the last received `id` when it reconnects. `sse.LastEventId` declares that
+header as an optional string.
+
+The call stays open until the iterator ends. The response status follows the
+caller's verification and the first event, or `open_after` (0.5 seconds) if
+the first event takes longer. A declared error before that is an ordinary
+problem response. A later one is a `problem` event with the same document.
+A successful stream ends with a `complete` event after the commit. Close the
+browser's `EventSource` on either event, as it reconnects to any ended stream.
+Raise `sse.Reconnect` to end a stream without one of them.
+
+A comment is sent every `heartbeat` (15 seconds) while idle. The caller is
+verified again at the same interval. A disconnect closes the iterator and rolls back.
+Test streams with `mounted.testing.sse.SseTestClient` inside the app lifespan.
+
+Streams outlive ordinary calls. Configure `Database(url, per_operation=is_stream)`
+so that they hold no transaction open. uvicorn waits for open streams before it
+announces a shutdown. Set `--timeout-graceful-shutdown` to bound that wait.
+
 ## JWT and authorization
 
 Install the `auth` extra for JWT verification. Configure a trusted issuer,
@@ -471,7 +522,7 @@ implement `endpoint(runtime, contract)` on the plugin accepting it. It returns a
 async function from request to response. Routing, the compiled inputs, errors
 and OpenAPI stay shared. Override `payload` and `media` on the recipe if its result
 wraps the public type. Set `stream = True` on a recipe whose calls stay open,
-so that `is_stream(handler)` recognizes it.
+so that `is_stream(handler)` recognizes it. See [the SSE plugin](src/mounted/sse.py).
 
 Run a standalone plan with `async with Runtime(plan)`. A service or plugin can
 register cleanup in `setup(scope)`. Call-scoped resources can enlist one unit

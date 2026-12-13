@@ -12,6 +12,7 @@ from examples.notes.changes import Changed, LiveNotes, changes
 from mounted import App, Inject
 from mounted.auth import JWT, Principal
 from mounted.events import EventBus, Events, Realtime, Subscription
+from mounted.sse import SSE
 
 key = secrets.token_bytes(32)
 
@@ -31,6 +32,7 @@ def application():
         plugins=[
             auth,
             Realtime(),
+            SSE(),
             LiveNotes(),
             Subscription("/changes", changes, permission="notes:read", verify=auth.verify),
         ]

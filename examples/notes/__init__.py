@@ -14,6 +14,7 @@ from mounted.events import Events, Realtime, Subscription
 from mounted.jobs import Jobs, Outbox
 from mounted.queries import Limit, Offset, Page, paginate
 from mounted.sqlalchemy import Database
+from mounted.sse import SSE
 
 from .activity import Activity
 from .changes import Changed, LiveNotes, changes
@@ -180,6 +181,7 @@ def create_app(database: Database, auth: JWT, *, docs=True, plugins=()) -> App:
             Jobs(poll_interval=0.25),
             Activity(),
             Realtime(),
+            SSE(),
             LiveNotes(),
             Subscription("/ws/notes", changes, permission="notes:read", verify=auth.verify),
             *plugins,

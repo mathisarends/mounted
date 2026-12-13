@@ -132,10 +132,6 @@ class Stream:
     chunks: AsyncIterable[bytes]
 
 
-class EventStream(Stream):
-    """A stream of UTF-8 server-sent event frames."""
-
-
 @dataclass(frozen=True)
 class Middleware:
     factory: Callable
