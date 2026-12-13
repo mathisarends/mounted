@@ -51,7 +51,8 @@ def _describe(plan, handler, contract):
             for item in contract.inputs
         ]
     else:
-        yield f"{type(recipe).__name__}    {handler.name}"
+        path = getattr(recipe, "path", "")
+        yield f"{type(recipe).__name__} {path}".rstrip() + f"    {handler.name}"
         inputs = [
             f"{p.name} {_type_name(p.annotation)}" for p in handler.signature.parameters.values()
         ]

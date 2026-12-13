@@ -3,10 +3,13 @@
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING
 
+from starlette.routing import compile_path
+
 from .declarations import Context, Plugin, Service
 from .graph import BuildError, Plan, build
 from .http import Middleware, Route, Routes, middleware
 from .http.adapter import HTTP
+from .http.contract import TEMPLATE
 from .runtime import Runtime
 
 if TYPE_CHECKING:
@@ -31,6 +34,7 @@ class App(Routes):
         self._frozen = False
         self._runtime: Runtime | None = None
         self._transports = {}
+        self._sockets = ()
 
     def _declare[F: Callable](self, route: Route) -> Callable[[F], F]:
         def declare(function: F) -> F:
@@ -89,6 +93,7 @@ class App(Routes):
                         "Install one application plugin per protocol and WebSocket path",
                     )
                 transports[key] = plugin.transport(runtime)
+        sockets = self._socket_routes(plan, runtime, transports)
         dispatch = self._dispatch
         for node in reversed(plan.plugins):
             if wrap := getattr(node.declaration, "wrap_asgi", None):
@@ -103,8 +108,29 @@ class App(Routes):
                 dispatch = wrap(dispatch)
         self._serve = dispatch
         self._transports = transports
+        self._sockets = sockets
         self._runtime = runtime
         return plan
+
+    def _socket_routes(self, plan: Plan, runtime: Runtime, transports: dict) -> tuple:
+        """Collect path templates. Fixed paths win over templates, then declaration order."""
+        paths = {key[1] for key in transports if isinstance(key, tuple)}
+        routes = []
+        for node in plan.plugins:
+            collect = getattr(node.declaration, "websocket_routes", None)
+            for path, endpoint in (collect(runtime) if collect else {}).items():
+                key = TEMPLATE.sub("{}", path)
+                if key in paths:
+                    raise BuildError(
+                        "route",
+                        node.owner,
+                        type(node.declaration),
+                        f"Conflicting WebSocket {path}",
+                        "Use a distinct path",
+                    )
+                paths.add(key)
+                routes.append((path, compile_path(path)[0], endpoint))
+        return tuple(sorted(routes, key=lambda route: "{" in route[0]))
 
     @property
     def runtime(self) -> Runtime:
@@ -157,6 +183,11 @@ class App(Routes):
         if protocol == "websocket":
             protocol = (protocol, scope["path"])
             if protocol not in self._transports:
+                for _, pattern, endpoint in self._sockets:
+                    if match := pattern.match(scope["path"]):
+                        scope["path_params"] = match.groupdict()
+                        await endpoint(scope, receive, send)
+                        return
                 await send({"type": "websocket.close", "code": 1008})
                 return
         await self._transports[protocol](scope, receive, send)

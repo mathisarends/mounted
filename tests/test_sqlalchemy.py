@@ -1,6 +1,6 @@
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -10,12 +10,13 @@ import pytest_asyncio
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
+from starlette.websockets import WebSocket
 
 from examples.app.main import SEED
 from examples.app.postgres import create_app
 from examples.app.tasks.domain import Status
 from examples.app.tasks.sql import metadata, tasks
-from mounted import App, BuildError, CallFinished, Inject, Plugin, hook, is_stream, sse
+from mounted import App, BuildError, CallFinished, Inject, Plugin, hook, is_stream, sse, ws
 from mounted.sqlalchemy import Database, SQLAlchemyUnitOfWork, repository
 from mounted.testing.sse import SseTestClient
 
@@ -238,27 +239,46 @@ class Numbers:
         return await self.session.scalar(text("select 7"))
 
 
-async def test_open_stream_holds_no_connection(tmp_path) -> None:
-    url = f"sqlite+aiosqlite:///{tmp_path.as_posix()}/long.db"
-    database = Database(url, pool_size=1, max_overflow=0, per_operation=is_stream)
-    app = App(plugins=[sse.SSE(), database, repository(Numbers, Numbers)])
-
+def long_calls(app: App) -> None:
     @sse.stream("/stream", group=app)
     async def stream(numbers: Inject[Numbers]) -> AsyncIterator[int]:
         yield await numbers.read()
         await asyncio.sleep(60)
 
-    async with app.runtime, app.runtime.connection() as connection:
+    @ws.route("/socket", group=app)
+    async def socket(connection: Inject[WebSocket], numbers: Inject[Numbers]) -> None:
+        await connection.accept()
+        await connection.send_json(await numbers.read())
+        await connection.receive_text()
+
+
+async def test_open_streams_and_sockets_hold_no_connection(tmp_path) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path.as_posix()}/long.db"
+    database = Database(url, pool_size=1, max_overflow=0, per_operation=is_stream)
+    app = App(plugins=[sse.SSE(), ws.WebSockets(), database, repository(Numbers, Numbers)])
+    long_calls(app)
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    scope = {"type": "websocket", "path": "/socket", "query_string": b"", "headers": []}
+    async with app.runtime, app.runtime.connection() as connection, asyncio.timeout(5):
         pool = connection[AsyncEngine].pool
         async with SseTestClient(app, "/stream") as client:
             assert (await client.next_event()).data == 7
             assert pool.checkedout() == 0
+            serving = asyncio.create_task(app(scope, incoming.get, outgoing.put))
+            assert (await outgoing.get())["type"] == "websocket.accept"
+            assert (await outgoing.get())["text"] == "7"
+            assert pool.checkedout() == 0
+            incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+            await serving
 
 
-def test_stream_cannot_retain_a_raw_session() -> None:
-    app = App(plugins=[sse.SSE(), Database("sqlite+aiosqlite://", per_operation=is_stream)])
+@pytest.mark.parametrize("recipe", [sse.stream, ws.route])
+def test_long_calls_cannot_retain_a_raw_session(recipe: Callable) -> None:
+    plugins = [sse.SSE(), ws.WebSockets(), Database("sqlite+aiosqlite://", per_operation=is_stream)]
+    app = App(plugins=plugins)
 
-    @sse.stream("/long", group=app)
+    @recipe("/long", group=app)
     async def long(session: Inject[AsyncSession]) -> AsyncIterator[int]:
         yield 1
 
