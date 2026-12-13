@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections.abc import AsyncIterator
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -14,8 +15,9 @@ from examples.app.main import SEED
 from examples.app.postgres import create_app
 from examples.app.tasks.domain import Status
 from examples.app.tasks.sql import metadata, tasks
-from mounted import App, CallFinished, Inject, Plugin, hook
-from mounted.sqlalchemy import Database, SQLAlchemyUnitOfWork
+from mounted import App, BuildError, CallFinished, Inject, Plugin, hook, is_stream, sse
+from mounted.sqlalchemy import Database, SQLAlchemyUnitOfWork, repository
+from mounted.testing.sse import SseTestClient
 
 ALICE = {"Authorization": "Bearer demo-alice"}
 FIRST = f"/tasks/{SEED[0].id}"
@@ -226,3 +228,39 @@ async def test_notes_rest_with_jwt_and_owner_isolation(database):
                 await completed.get()
         assert (await client.get("/activity")).json() == {"created": 4, "updated": 2, "deleted": 1}
         assert (await client.get("/activity", headers=bob)).json() == {}
+
+
+class Numbers:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def read(self) -> int:
+        return await self.session.scalar(text("select 7"))
+
+
+async def test_open_stream_holds_no_connection(tmp_path) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path.as_posix()}/long.db"
+    database = Database(url, pool_size=1, max_overflow=0, per_operation=is_stream)
+    app = App(plugins=[sse.SSE(), database, repository(Numbers, Numbers)])
+
+    @sse.stream("/stream", group=app)
+    async def stream(numbers: Inject[Numbers]) -> AsyncIterator[int]:
+        yield await numbers.read()
+        await asyncio.sleep(60)
+
+    async with app.runtime, app.runtime.connection() as connection:
+        pool = connection[AsyncEngine].pool
+        async with SseTestClient(app, "/stream") as client:
+            assert (await client.next_event()).data == 7
+            assert pool.checkedout() == 0
+
+
+def test_stream_cannot_retain_a_raw_session() -> None:
+    app = App(plugins=[sse.SSE(), Database("sqlite+aiosqlite://", per_operation=is_stream)])
+
+    @sse.stream("/long", group=app)
+    async def long(session: Inject[AsyncSession]) -> AsyncIterator[int]:
+        yield 1
+
+    with pytest.raises(BuildError, match="retains AsyncSession"):
+        app.build()

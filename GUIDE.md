@@ -68,7 +68,8 @@ The original `GET /notes` list remains available.
 Install `Realtime()` and inject `Events` into a call. Record immutable facts
 using `events.record(event)`. They are published locally only after a successful
 commit. A [feed](examples/notes/changes.py) maps one event type to a subject
-and a public payload. Subscribers never receive the private owner field.
+and a typed public payload. Subscribers never receive the private owner field.
+`bus.listen(feed, subject)` yields these payloads to an `@sse.stream` handler.
 
 With a bearer token granting `notes:read`, open `GET /events/notes` for SSE
 or connect a read-only WebSocket at `/ws/notes`. The latter acknowledges
@@ -78,7 +79,8 @@ recheck identity during delivery and on idle heartbeats. No SQL session is
 held open. Use a client supporting Authorization headers.
 
 This feed is process-local, with no replay. Clients must refresh their list
-after a reconnect. A queue of 64 pending items bounds each subscription.
+after a reconnect. A queue of 64 pending items bounds each subscription. A
+slower subscriber is disconnected and has to reconnect.
 
 ## Jobs and transactional outbox
 
@@ -131,7 +133,8 @@ const client = new Client("http://127.0.0.1:8000", token)
 const result = await client.page({ limit: 5, sort: "-title" })
 ```
 
-SSE returns a line iterator in Python and a byte stream in TypeScript.
+SSE returns a line iterator in Python and a byte stream in TypeScript. Events are
+typed in OpenAPI, but the generated clients do not parse them yet.
 Set `MOUNTED_TEST_TYPESCRIPT=1` to run the strict compiler and Node test
 with npx. CI enables this test.
 

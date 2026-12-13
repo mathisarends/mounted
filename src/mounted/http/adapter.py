@@ -18,7 +18,7 @@ from ..declarations import Plugin
 from ..graph import BuildError, Handler, is_stream
 from ..ownership import resolve
 from ..runtime import Runtime
-from . import Bearer, CookieAuth, Error, EventStream, Reply, Route, Stream, Upload
+from . import Bearer, CookieAuth, Error, Reply, Route, Stream, Upload
 from .contract import (
     EMPTY,
     FORBIDDEN,
@@ -141,6 +141,14 @@ async def authorize(handler: Handler, context: dict, values: dict):
         raise Rejected(FORBIDDEN)
 
 
+async def prepare(request: Request, contract: Contract) -> tuple[dict, dict]:
+    """Verify, bind and authorize before any call-scoped service is activated."""
+    context = await identity(request, contract.auth)
+    values = await arguments(request, contract)
+    await authorize(contract.handler, context, values)
+    return values, {**context, Request: request} if contract.request else context
+
+
 @contextmanager
 def public_errors(handler: Handler):
     """Translate the exceptions a handler declares. Everything else stays unexpected."""
@@ -153,7 +161,7 @@ def public_errors(handler: Handler):
         raise
 
 
-def _response(contract: Contract, result, runtime, request, context) -> Response:
+def _response(contract: Contract, result, runtime) -> Response:
     content, headers = contract.render(result)
     if any(
         key.lower() in {"content-length", "content-type", "transfer-encoding"} for key in headers
@@ -167,19 +175,11 @@ def _response(contract: Contract, result, runtime, request, context) -> Response
                 iterator = aiter(content.chunks)
                 try:
                     async for chunk in iterator:
-                        if isinstance(content, EventStream) and contract.auth:
-                            try:
-                                if await identity(request, contract.auth) != context:
-                                    return
-                            except Rejected:
-                                return
                         yield chunk
                 finally:
                     if close := getattr(iterator, "aclose", None):
                         await close()
 
-        if isinstance(content, EventStream):
-            headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **headers}
         return StreamingResponse(
             chunks(),
             status_code=status,
@@ -199,17 +199,18 @@ def _response(contract: Contract, result, runtime, request, context) -> Response
     return response
 
 
+def rejection(error: Error, contract: Contract) -> Response:
+    return problem(error, bearer=not isinstance(contract.auth, CookieAuth))
+
+
 def endpoint(runtime: Runtime, contract: Contract):
     async def dispatch(request: Request):
         try:
             async with runtime.call(contract.handler) as call:
-                context = await identity(request, contract.auth)
-                values = await arguments(request, contract)
-                await authorize(contract.handler, context, values)
-                bindings = {**context, Request: request} if contract.request else context
+                values, context = await prepare(request, contract)
                 with public_errors(contract.handler):
-                    value = await call.invoke(values, context=bindings)
-                response = _response(contract, value, runtime, request, context)
+                    value = await call.invoke(values, context=context)
+                response = _response(contract, value, runtime)
                 if isinstance(value, Reply):
                     for cookie in value.cookies:
                         if "\r" in cookie or "\n" in cookie:
@@ -221,7 +222,7 @@ def endpoint(runtime: Runtime, contract: Contract):
                     response = head
             return response
         except Rejected as exc:
-            return problem(exc.error, bearer=not isinstance(contract.auth, CookieAuth))
+            return rejection(exc.error, contract)
         except Exception:
             return problem(INTERNAL)
 
