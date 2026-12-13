@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partialmethod
+from typing import get_args, get_origin
 
 from ..auth import Access, Policy
 from ..declarations import Context, registration
@@ -87,6 +88,14 @@ class Route:
     @property
     def needs(self):
         return self.access.needs
+
+    def payload(self, annotation):
+        """The public type inside the declared result."""
+        return get_args(annotation)[0] if get_origin(annotation) is Reply else annotation
+
+    def media(self, schema: dict) -> dict:
+        """The OpenAPI media object describing that type."""
+        return {"schema": schema}
 
 
 @dataclass(frozen=True)

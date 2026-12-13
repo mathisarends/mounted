@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from ..boundary import validate_result
 from ..declarations import Context
-from ..graph import BuildError, Handler
+from ..graph import BuildError, Handler, is_stream
 from ..runtime import Runtime
 from . import (
     Bearer,
@@ -101,7 +101,7 @@ def _structured(schema: dict, definitions: dict | None = None) -> bool:
     )
 
 
-def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
+def compile_inputs(handler: Handler, path: str) -> tuple[Input, ...]:
     names = TEMPLATE.findall(path)
     rest = TEMPLATE.sub("", path)
     if not path.startswith("/") or re.search(r"[{}?#]", rest) or len(set(names)) != len(names):
@@ -176,11 +176,14 @@ def _inputs(handler: Handler, path: str) -> tuple[Input, ...]:
     return tuple(inputs)
 
 
-def _auth(runtime: Runtime, handler: Handler) -> Bearer | CookieAuth | None:
+def authentication(
+    runtime: Runtime, handler: Handler, connection: type
+) -> Bearer | CookieAuth | None:
+    """The one verifier a handler requires, next to its transport's connection object."""
     contexts = [
         n.declaration
         for n in runtime.requirements[handler]
-        if isinstance(n.declaration, Context) and n.declaration.key is not Request
+        if isinstance(n.declaration, Context) and n.declaration.key is not connection
     ]
     if not contexts:
         return None
@@ -191,20 +194,51 @@ def _auth(runtime: Runtime, handler: Handler) -> Bearer | CookieAuth | None:
     ):
         raise handler.error(
             "auth",
-            "Unsupported HTTP context",
+            "Unsupported context",
             "Declare one bearer or cookie verifier with a 401 error",
         )
     return contexts[0]
+
+
+class Errors:
+    """One mapping per exception and public code across the routes of a transport."""
+
+    def __init__(self):
+        self._codes, self._exceptions = {}, {}
+
+    def check(self, handler: Handler, errors: tuple[Error, ...]) -> tuple[Error, ...]:
+        for error in errors:
+            if not (400 <= error.status < 600 and re.fullmatch("[a-z][a-z0-9_]*", error.code)):
+                raise handler.error(
+                    "error", "Invalid public error", "Use a 4xx/5xx status and a snake_case code"
+                )
+            if self._codes.setdefault(error.code, error) != error or (
+                error.exception and self._exceptions.setdefault(error.exception, error) != error
+            ):
+                raise handler.error(
+                    "error",
+                    f"Conflicting mapping for {error.code}",
+                    "Use one mapping per exception and public code",
+                )
+        return tuple(dict.fromkeys(errors))
 
 
 def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ...]:
     paths = {("GET", "/openapi.json")}
     if docs:
         paths.update({("GET", "/docs"), ("GET", "/redoc"), ("GET", "/docs/oauth2-redirect")})
-    codes, exceptions = {}, {}
+    declared, names = Errors(), set()
     contracts = []
-    for handler in runtime.plan.handlers_for(Route):
+    for handler in runtime.plan.handlers:
         route = handler.recipe
+        if not isinstance(route, Route):
+            continue
+        # The graph only compares names within one recipe type. Operation IDs span all of them.
+        if handler.name in names:
+            raise handler.error(
+                "name", f"Duplicate handler {handler.name}", "Give handlers unique names"
+            )
+        names.add(handler.name)
         if type(route.max_upload_bytes) is not int or route.max_upload_bytes <= 0:
             raise handler.error("upload", "Invalid upload limit", "Use a positive number of bytes")
         if route.method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
@@ -219,7 +253,7 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
                 "route", f"Conflicting {route.method} {route.path}", "Use a distinct method or path"
             )
         paths.add(key)
-        auth = _auth(runtime, handler)
+        auth = authentication(runtime, handler, Request)
         route.access.validate(handler, auth.key if auth else None)
         request = any(
             isinstance(n.declaration, Context) and n.declaration.key is Request
@@ -232,33 +266,23 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
             INVALID,
             INTERNAL,
         )
-        for error in errors:
-            if not (400 <= error.status < 600 and re.fullmatch("[a-z][a-z0-9_]*", error.code)):
-                raise handler.error(
-                    "error", "Invalid public error", "Use a 4xx/5xx status and a snake_case code"
-                )
-            if codes.setdefault(error.code, error) != error or (
-                error.exception and exceptions.setdefault(error.exception, error) != error
-            ):
-                raise handler.error(
-                    "error",
-                    f"Conflicting mapping for {error.code}",
-                    "Use one mapping per exception and public code",
-                )
+        errors = declared.check(handler, errors)
         if handler.signature.return_annotation is inspect.Signature.empty:
             raise handler.error("result", "Missing response schema", "Annotate the return type")
         try:
-            inputs = _inputs(handler, route.path)
-            result = handler.signature.return_annotation
-            if get_origin(result) is Reply:
-                (result,) = get_args(result)
+            inputs = compile_inputs(handler, route.path)
+            result = route.payload(handler.signature.return_annotation)
             if route.status in EMPTY and result is not type(None):
                 raise handler.error(
                     "result", "This status has no body", "Annotate the result as None"
                 )
-            if route.media_type is not None and (
-                result not in (bytes, Stream)
-                or not re.fullmatch(r"[\w.+-]+/[\w.+-]+", route.media_type)
+            if (
+                route.media_type is not None
+                and not is_stream(handler)
+                and (
+                    result not in (bytes, Stream)
+                    or not re.fullmatch(r"[\w.+-]+/[\w.+-]+", route.media_type)
+                )
             ):
                 raise handler.error(
                     "result", "Invalid media type", "Set a media type only for bytes or streams"
@@ -275,7 +299,5 @@ def compile_routes(runtime: Runtime, *, docs: bool = True) -> tuple[Contract, ..
             raise handler.error(
                 "schema", "Invalid boundary type", "Use JSON-compatible annotations"
             ) from exc
-        contracts.append(
-            Contract(handler, inputs, auth, request, result, output, tuple(dict.fromkeys(errors)))
-        )
+        contracts.append(Contract(handler, inputs, auth, request, result, output, errors))
     return tuple(contracts)
