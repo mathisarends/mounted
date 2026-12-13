@@ -91,7 +91,7 @@ def document(contracts: tuple[Contract, ...], *, title: str, version: str) -> di
         if not c.empty:
             media = c.media_type
             schema = binary if c.binary else schemas[c.output, "serialization"]
-            success["content"] = {media: {"schema": schema}}
+            success["content"] = {media: route.media(schema)}
         responses = {str(route.status): success, **dict(_problems(c.errors))}
         operation = {"operationId": c.handler.name, "responses": responses}
         if route.tags:

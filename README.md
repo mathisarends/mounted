@@ -311,7 +311,7 @@ Token issuance and automatic key rotation remain with your identity provider.
 
 When a handler waits on a remote service, use
 `Database(url, per_operation=is_stream, migrations=directory)`, with
-`is_stream` from `mounted.rpc`. Bind repositories via
+`is_stream` from `mounted`. Bind repositories via
 `mounted.sqlalchemy.repository(Port, Implementation)`. An implementation
 takes one typed AsyncSession and any other declared dependencies. Finite
 calls share an atomic unit of work. For selected long calls, each public
@@ -465,6 +465,13 @@ and implement `transport(runtime)` to return an ASGI callable during build.
 Use `async with runtime.connection() as connection` for a long-lived session,
 then `async with connection.call(handler) as call` for each message in its
 owning task. Register connection cleanup with `connection.effect(...)`.
+
+To answer HTTP requests in another way, derive a recipe from `http.Route` and
+implement `endpoint(runtime, contract)` on the plugin accepting it. It returns an
+async function from request to response. Routing, the compiled inputs, errors
+and OpenAPI stay shared. Override `payload` and `media` on the recipe if its result
+wraps the public type. Set `stream = True` on a recipe whose calls stay open,
+so that `is_stream(handler)` recognizes it.
 
 Run a standalone plan with `async with Runtime(plan)`. A service or plugin can
 register cleanup in `setup(scope)`. Call-scoped resources can enlist one unit

@@ -87,6 +87,11 @@ class Plan:
         return tuple(node for node in self.nodes if node in required)
 
 
+def is_stream(handler: Handler) -> bool:
+    """Whether the call stays open while it delivers events or messages."""
+    return getattr(handler.recipe, "stream", False)
+
+
 def _signature(function, owner: str, *, method: bool = False) -> inspect.Signature:
     try:
         hints = get_type_hints(function, include_extras=True)

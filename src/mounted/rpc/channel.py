@@ -34,10 +34,6 @@ class Operation:
         return self.access.needs
 
 
-def is_stream(handler: Handler) -> bool:
-    return isinstance(handler.recipe, Operation) and handler.recipe.stream
-
-
 class Namespace:
     def __init__(self, name: str, *, raises=()):
         self.name = name

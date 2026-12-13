@@ -1,5 +1,6 @@
 """FastAPI owns routing. Mounted owns validation, invocation and public failures."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 
 from fastapi import FastAPI, Request, Response
@@ -8,15 +9,26 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
+from starlette.requests import HTTPConnection
 from starlette.routing import Match
 
 from ..auth import Principal
 from ..boundary import bearer_token
 from ..declarations import Plugin
+from ..graph import BuildError, Handler, is_stream
 from ..ownership import resolve
 from ..runtime import Runtime
-from . import CookieAuth, Error, EventStream, Reply, Route, Stream, Upload
-from .contract import EMPTY, FORBIDDEN, INTERNAL, INVALID, REDIRECTS, Contract, compile_routes
+from . import Bearer, CookieAuth, Error, EventStream, Reply, Route, Stream, Upload
+from .contract import (
+    EMPTY,
+    FORBIDDEN,
+    INTERNAL,
+    INVALID,
+    REDIRECTS,
+    Contract,
+    Input,
+    compile_routes,
+)
 from .openapi import document
 
 
@@ -36,14 +48,13 @@ class Rejected(Exception):
         self.error = error
 
 
-async def identity(request: Request, contract: Contract) -> dict:
-    auth = contract.auth
+async def identity(connection: HTTPConnection, auth: Bearer | CookieAuth | None) -> dict:
     if not auth:
         return {}
     token = (
-        request.cookies.get(auth.name)
+        connection.cookies.get(auth.name)
         if isinstance(auth, CookieAuth)
-        else bearer_token(request.headers)
+        else bearer_token(connection.headers)
     )
     if not token:
         raise Rejected(auth.error)
@@ -70,47 +81,76 @@ async def _upload(request: Request, name: str, limit: int):
         raise Rejected(INVALID) from exc
 
 
-async def arguments(request: Request, contract: Contract) -> dict:
-    upload = any(item.source == "file" for item in contract.inputs)
-    body = b"" if upload else await request.body()
-    query = request.query_params
-    if contract.handler.recipe.strict_query and set(query) - {
-        item.parameter.name for item in contract.inputs if item.source == "query"
+def scalars(connection: HTTPConnection, inputs: tuple[Input, ...], *, strict_query: bool) -> dict:
+    """Bind path, query, header and cookie inputs. Absent values keep their declared default."""
+    query = connection.query_params
+    if strict_query and set(query) - {
+        item.parameter.name for item in inputs if item.source == "query"
     }:
-        raise Rejected(INVALID)
-    if body and not any(item.source == "body" for item in contract.inputs):
         raise Rejected(INVALID)
     result = {}
     try:
-        for item in contract.inputs:
+        for item in inputs:
             name = item.parameter.name
             if item.source == "path":
-                result[name] = item.codec.validate_python(request.path_params[name])
-            elif item.source == "file":
-                if item.required or request.headers.get("content-type") or await request.body():
-                    result[name] = await _upload(
-                        request, item.name, contract.handler.recipe.max_upload_bytes
-                    )
+                result[name] = item.codec.validate_python(connection.path_params[name])
             elif item.source in ("header", "cookie"):
-                values = request.headers if item.source == "header" else request.cookies
+                values = connection.headers if item.source == "header" else connection.cookies
                 if item.name in values:
-                    if item.source == "header" and len(request.headers.getlist(item.name)) != 1:
+                    if item.source == "header" and len(connection.headers.getlist(item.name)) != 1:
                         raise Rejected(INVALID)
                     result[name] = item.codec.validate_python(values[item.name])
                 elif item.required:
                     raise Rejected(INVALID)
-            elif item.source == "body":
-                if body or item.required:
-                    result[name] = item.codec.validate_json(body, extra="forbid")
-            elif name in query and item.repeated:
-                result[name] = item.codec.validate_python(query.getlist(name))
-            elif name in query and len(query.getlist(name)) == 1:
-                result[name] = item.codec.validate_python(query[name])
-            elif item.required or name in query:
-                raise Rejected(INVALID)
+            elif item.source == "query":
+                if name in query and item.repeated:
+                    result[name] = item.codec.validate_python(query.getlist(name))
+                elif name in query and len(query.getlist(name)) == 1:
+                    result[name] = item.codec.validate_python(query[name])
+                elif item.required or name in query:
+                    raise Rejected(INVALID)
     except ValidationError as exc:
         raise Rejected(INVALID) from exc
     return result
+
+
+async def arguments(request: Request, contract: Contract) -> dict:
+    content = next((i for i in contract.inputs if i.source in ("body", "file")), None)
+    body = b"" if content and content.source == "file" else await request.body()
+    if body and content is None:
+        raise Rejected(INVALID)
+    result = scalars(request, contract.inputs, strict_query=contract.handler.recipe.strict_query)
+    if content is None:
+        return result
+    name = content.parameter.name
+    if content.source == "file":
+        if content.required or request.headers.get("content-type") or await request.body():
+            limit = contract.handler.recipe.max_upload_bytes
+            result[name] = await _upload(request, content.name, limit)
+    elif body or content.required:
+        try:
+            result[name] = content.codec.validate_json(body, extra="forbid")
+        except ValidationError as exc:
+            raise Rejected(INVALID) from exc
+    return result
+
+
+async def authorize(handler: Handler, context: dict, values: dict):
+    access = handler.recipe.access
+    if access.needs and not await access.allows(handler, context[Principal], values):
+        raise Rejected(FORBIDDEN)
+
+
+@contextmanager
+def public_errors(handler: Handler):
+    """Translate the exceptions a handler declares. Everything else stays unexpected."""
+    try:
+        yield
+    except Exception as exc:
+        for mapping in handler.recipe.raises:
+            if isinstance(exc, mapping.exception):
+                raise Rejected(mapping) from exc
+        raise
 
 
 def _response(contract: Contract, result, runtime, request, context) -> Response:
@@ -129,7 +169,7 @@ def _response(contract: Contract, result, runtime, request, context) -> Response
                     async for chunk in iterator:
                         if isinstance(content, EventStream) and contract.auth:
                             try:
-                                if await identity(request, contract) != context:
+                                if await identity(request, contract.auth) != context:
                                     return
                             except Rejected:
                                 return
@@ -163,21 +203,12 @@ def endpoint(runtime: Runtime, contract: Contract):
     async def dispatch(request: Request):
         try:
             async with runtime.call(contract.handler) as call:
-                context = await identity(request, contract)
+                context = await identity(request, contract.auth)
                 values = await arguments(request, contract)
-                access = contract.handler.recipe.access
-                if access.needs and not await access.allows(
-                    contract.handler, context[Principal], values
-                ):
-                    raise Rejected(FORBIDDEN)
-                try:
-                    bindings = {**context, Request: request} if contract.request else context
+                await authorize(contract.handler, context, values)
+                bindings = {**context, Request: request} if contract.request else context
+                with public_errors(contract.handler):
                     value = await call.invoke(values, context=bindings)
-                except Exception as exc:
-                    for mapping in contract.handler.recipe.raises:
-                        if isinstance(exc, mapping.exception):
-                            raise Rejected(mapping) from exc
-                    raise
                 response = _response(contract, value, runtime, request, context)
                 if isinstance(value, Reply):
                     for cookie in value.cookies:
@@ -228,13 +259,24 @@ class Adapter:
         self._api.openapi = self.openapi
         self._api.add_exception_handler(HTTPException, routing_error)
         methods = {(c.handler.recipe.method, c.handler.recipe.path) for c in self.contracts}
+        owners = {n.declaration.accepts: n.declaration for n in runtime.plan.plugins}
         for contract in self.contracts:
             route = contract.handler.recipe
+            owner = owners[type(route)]
+            if not hasattr(owner, "endpoint"):
+                raise BuildError(
+                    "integration",
+                    contract.handler.owner,
+                    type(owner),
+                    f"No HTTP endpoint for {type(route).__name__}",
+                    "Implement endpoint(runtime, contract) on the accepting plugin",
+                )
+            implicit_head = route.method == "GET" and not is_stream(contract.handler)
             self._api.add_api_route(
                 route.path,
-                endpoint(runtime, contract),
+                owner.endpoint(runtime, contract),
                 methods=["GET", "HEAD"]
-                if route.method == "GET" and ("HEAD", route.path) not in methods
+                if implicit_head and ("HEAD", route.path) not in methods
                 else [route.method],
                 operation_id=contract.handler.name,
             )
@@ -258,3 +300,6 @@ class HTTP(Plugin):
 
     def transport(self, runtime: Runtime):
         return Adapter(runtime, self)
+
+    def endpoint(self, runtime: Runtime, contract: Contract):
+        return endpoint(runtime, contract)

@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING
 
 from . import http
 from .declarations import Context, Inject, Plugin, Service, needs, registration
-from .graph import BuildError, Handler, Plan, build
+from .graph import BuildError, Handler, Plan, build, is_stream
 from .runtime import (
     Call,
     CallFinished,
@@ -49,6 +49,7 @@ __all__ = [
     "UnitOfWork",
     "build",
     "hook",
+    "is_stream",
     "needs",
     "registration",
 ]
