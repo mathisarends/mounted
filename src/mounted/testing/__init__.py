@@ -55,7 +55,9 @@ def _isolated(app: App, overrides: Mapping[type, object]) -> App:
             return _replacement(item, overrides[item.key])
         return item
 
-    local = App(plugins=[replace(item) for item in app._plugins], shutdown_timeout=app._timeout)
+    local = App(
+        plugins=[replace(item) for item in app._plugins], shutdown_timeout=app.shutdown_timeout
+    )
     local._http = copy(app._http)
     local._functions = app._functions.copy()
     if unknown := overrides.keys() - used:
