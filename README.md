@@ -300,6 +300,50 @@ Streams outlive ordinary calls. Configure `Database(url, per_operation=is_stream
 so that they hold no transaction open. uvicorn waits for open streams before it
 announces a shutdown. Set `--timeout-graceful-shutdown` to bound that wait.
 
+## Raw WebSockets
+
+`WebSockets()` is an optional plugin for messages that fit no other transport.
+
+| Need | Use |
+| --- | --- |
+| Push typed updates to a browser | `SSE()` with `@sse.stream` |
+| Typed requests and streams over one connection | `Channel` |
+| Binary frames, proxies or a protocol you do not control | `WebSockets()` with `@ws.route` |
+
+```python
+from mounted import Inject, ws
+from starlette.websockets import WebSocket
+
+
+@ws.route("/rooms/{room}/audio", group=app, raises=[room_closed], permissions=["talk"])
+async def audio(room: str, socket: Inject[WebSocket], rate: int = 24000) -> None:
+    await socket.accept()
+    async for chunk in socket.iter_bytes():
+        await socket.send_bytes(transform(chunk, rate))
+```
+
+Install `ws.WebSockets(origins=["https://app.example"])`. Mounted checks the
+handshake and the handler owns the messages. Path, query, header and cookie
+inputs are typed, and the same `http.cookie_auth` or bearer declaration verifies
+the caller. Fixed paths win over templates.
+
+A handshake naming a foreign `Origin` is refused. The server's own host and the
+listed origins pass, as do clients that send no origin. Behind a proxy, forward
+the original Host or list the origin.
+
+| End | Before `accept()` | Afterwards |
+| --- | --- | --- |
+| Invalid input, caller or origin | Problem response with its status | Not applicable |
+| Declared error | Problem response with its status | 1008 with the public code as reason |
+| Unexpected error, logged | Problem response 500 | 1011 `internal_error` |
+| Credentials expired | Not applicable | 4401 `credentials_expired` |
+| Handler returns | 403 | 1000 after the commit |
+
+The whole connection is one call. Returning commits, while an escaping
+`WebSocketDisconnect` rolls back. The caller is verified again every `recheck`
+(15 seconds). Sockets are absent from OpenAPI. The notes on database transactions
+and shutdown for event streams apply here as well.
+
 ## JWT and authorization
 
 Install the `auth` extra for JWT verification. Configure a trusted issuer,
@@ -523,6 +567,10 @@ async function from request to response. Routing, the compiled inputs, errors
 and OpenAPI stay shared. Override `payload` and `media` on the recipe if its result
 wraps the public type. Set `stream = True` on a recipe whose calls stay open,
 so that `is_stream(handler)` recognizes it. See [the SSE plugin](src/mounted/sse.py).
+
+To serve WebSockets on path templates, implement `websocket_routes(runtime)` and
+return a mapping of templates to ASGI callables. The app sets `path_params`.
+See [the WebSocket plugin](src/mounted/ws.py).
 
 Run a standalone plan with `async with Runtime(plan)`. A service or plugin can
 register cleanup in `setup(scope)`. Call-scoped resources can enlist one unit
